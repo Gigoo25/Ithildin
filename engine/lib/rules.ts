@@ -1018,7 +1018,15 @@ const LOCAL_RULES: Rule[] = [
       !/^[0-9a-f]+$/i.test(value) &&
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) &&
       !/^[a-z0-9]{32}$/.test(value) &&
-      !/^(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-)/.test(value),
+      !/^(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-)/.test(value) &&
+      !(
+        value.includes("/") &&
+        (value.startsWith("/") ||
+          value.endsWith("/") ||
+          /^[A-Za-z_]\w*=\//.test(value) ||
+          /(?:^|\/)[a-z0-9_.-]+(?:-[a-z0-9_.-]+)+\b/.test(value) ||
+          /\.[a-z0-9]{1,8}$/i.test(value))
+      ),
     category: "secret",
   },
   {
@@ -1032,9 +1040,9 @@ const LOCAL_RULES: Rule[] = [
     id: "anchored-entropy",
     description: "High-Entropy Value in Secret-Labeled Field",
     regex: new RegExp(
-      String.raw`\b(?:[A-Za-z0-9_-]*(?:secret|token|password|passwd|credential)|` +
-        String.raw`[A-Za-z0-9_-]*(?:(?:api|private|access)[_-]?key|[_-]key)|` +
-        String.raw`key)["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_.-]{20,})`,
+      String.raw`(?<![A-Za-z0-9_-])(?:[A-Za-z0-9_-]*(?:secret|token|password|passwd|credential|` +
+        String.raw`(?:api|private|access)[_-]?key|[_-]key)|key)` +
+        String.raw`["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_.-]{20,})`,
       "gi",
     ),
     secretGroup: 1,
@@ -1517,7 +1525,7 @@ const LOCAL_RULES: Rule[] = [
       String.raw`(?<![A-Za-z0-9_.-]\/)(?<![A-Za-z0-9_.-])([a-z_][a-z0-9_.-]{0,30}[a-z0-9_-]?)@` +
         String.raw`(?![Vv]?\d+(\.\d+)*\b)(?!0x[0-9a-f]+\b)` +
         String.raw`(?!(?:latest|stable|next|nightly|beta|alpha|canary)\b)(?!sha\d+:)` +
-        String.raw`(?!example\.(?:com|net|org|edu)\b)` +
+        String.raw`(?!example\.(?:com|net|org|edu)\b)(?!openssh\.com\b)(?!libssh\.org\b)` +
         String.raw`(?![A-Za-z0-9.-]{0,255}\.(?:test|invalid|example|localhost)\b)` +
         String.raw`(?!localhost\b)(?=[A-Za-z0-9.-]*[A-Za-z])`,
       "gi",

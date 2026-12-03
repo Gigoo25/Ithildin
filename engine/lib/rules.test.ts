@@ -503,9 +503,21 @@ describe("local rule additions", () => {
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBn0SNDbMs8czytggZLhjLEmjoSSYNV6CUeWphzDU",
       "supercalifragilisticexpialidocious",
       "short-value",
+      "d=/tmp/claude-1000/-home-user-dotfiles/33780a2f-db9c-4b12-b402-184c4da19d45/scratchpad",
+      "projects/-home-user-work/bb2ba9e9-8aa5-4991-a42a-d457272baa9b.jsonl",
+      "extracted/lfn-media-backup-1794623145//",
     ]) {
       expect(scan(text).some((f) => f.ruleId === "lone-token-line")).toBe(false);
     }
+  });
+
+  it("does not treat SSH vendor-extension algorithms as emails or user@host", () => {
+    const config =
+      "KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256@libssh.org\n" +
+      "Ciphers chacha20-poly1305@openssh.com";
+    expect(
+      scan(config).some((f) => f.ruleId === "pii-email" || f.ruleId === "pii-user-at-host"),
+    ).toBe(false);
   });
 
   it("detects bare public IPs but not versions or private ranges", () => {
