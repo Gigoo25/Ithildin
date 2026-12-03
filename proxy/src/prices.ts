@@ -43,6 +43,7 @@ export interface CachePrices {
 // on a route none prices gets this: a tenth to read, no write premium.
 export const COMMON: CachePrices = { read: 0.1, write: 1 };
 
+const WARNED_MAX = 256;
 let cached: { key: string; entries: Array<[RegExp, number]> } | undefined;
 const warned = new Set<string>();
 
@@ -115,6 +116,7 @@ function fromTables(model: string, route: string | undefined, warn: boolean): Ca
   if (model === "selftest") return price;
   const said = `${route}\0${model}`;
   if (warn && !warned.has(said)) {
+    if (warned.size >= WARNED_MAX) warned.delete(warned.values().next().value!);
     warned.add(said);
     process.stderr.write(
       `ithildin: cache price unknown for ${model} on ${route}; assuming ${price.read}x to ` +

@@ -374,9 +374,6 @@ function textBlocks(content: unknown): Array<{ type: "text"; text: string }> {
 // system reminder or a transcript quoting the tag does not move it. A client
 // without a session header gets no switch (shape.ts, status.ts).
 
-export const SHAPE_NOTICE =
-  "Context shaping is off for this session, so old tool results are sent whole: type [shape] to " +
-  "turn it back on, or [raw] to turn it off for the rest of the session.";
 const PROTECTED_TAG = /\[allow-protected\]/i;
 const SEND_TAG = /\[allow-send\]/i;
 const ONCE_TAG = /\[allow-once:([0-9a-f]{8})\]/gi;

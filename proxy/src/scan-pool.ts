@@ -91,6 +91,7 @@ export function warmTexts(body: unknown): string[] {
 // its windows: one 1 MB file read was otherwise a single thread's work, with
 // the rest idle and the serving thread waiting on it.
 export function spread(texts: string[], count: number): string[][] {
+  if (count <= 0) return [];
   const batches = Array.from({ length: count }, () => ({ size: 0, texts: [] as string[] }));
   const pieces = texts.flatMap((text) => windowPieces(text));
   for (const text of pieces.sort((a, b) => b.length - a.length)) {

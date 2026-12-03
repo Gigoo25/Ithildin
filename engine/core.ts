@@ -1486,7 +1486,8 @@ export function respelledFindings(text: string, raw: LocatedFinding[]): LocatedF
   for (const finding of raw)
     if (NAME_RULE.test(finding.ruleId)) add(finding.secretValue, finding.ruleId);
   if (values.size === 0) return [];
-  const longest = Math.max(...[...values.keys()].map((key) => key.split(" ").length));
+  let longest = 0;
+  for (const key of values.keys()) longest = Math.max(longest, key.split(" ").length);
   // Words, then each run of up to `longest` of them looked up in the map. A
   // RegExp built from the values held them in its source, and a profiler dump
   // pasted into a session printed it: the words of every learned name went
