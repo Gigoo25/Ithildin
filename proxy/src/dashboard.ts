@@ -60,7 +60,7 @@ export const DASHBOARD_HTML = `<!doctype html>
     --ink: #e9eef6; --dim: #aab5c7; --silver: #d3dcea;
     --masked: #8fb8ff; --masked_bg: #8fb8ff26;
     --swapped: #7fd9b9; --swapped_bg: #7fd9b926;
-    --alert: #ff9d8c; --alert_bg: #ff9d8c26;
+    --alert: #ffab9c; --alert_bg: #ffab9c26;
     --quiet: #c5cedc; --quiet_bg: #ffffff1a;
     --find: #f2d36b; --find_bg: #f2d36b40;
     --mono: ui-monospace, monospace;
@@ -84,6 +84,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-thumb { background: var(--edge); border-radius: 4px; }
   button { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--masked); outline-offset: 2px; }
   [hidden] { display: none !important; }
 
   /* The bar: is the proxy up, and did anything leak. */
@@ -95,7 +96,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   h1 {
     margin: 0 0 2px; font: 600 16px/1.2 system-ui, sans-serif; color: var(--silver);
   }
-  h1 a { color: inherit; text-decoration: none; }
+  h1 a { color: inherit; text-decoration: none; display: inline-block; line-height: 24px; }
   #state { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 11px; }
   #state::before {
     content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--dim);
@@ -114,7 +115,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   #verdict.bad b { color: var(--alert); }
   .small {
     background: none; color: var(--dim); border: 1px solid var(--edge);
-    border-radius: 3px; padding: 2px 8px; font-size: 12px; cursor: pointer;
+    border-radius: 3px; padding: 3px 8px; min-height: 24px; font-size: 12px; cursor: pointer;
   }
   .small:hover { color: var(--ink); }
 
@@ -125,7 +126,10 @@ export const DASHBOARD_HTML = `<!doctype html>
   /* The handle between the sessions and the conversation: drag it, or focus
      it and use the arrow keys. */
   #grip { cursor: col-resize; overflow: hidden; border-left: 1px solid var(--edge); }
-  #grip:hover, #grip:focus-visible, #grip.on { background: var(--soft); outline: none; }
+  #grip:hover, #grip.on { background: var(--soft); }
+  #grip:focus-visible {
+    background: var(--soft); outline: 2px solid var(--masked); outline-offset: -2px;
+  }
   main > * { min-height: 0; overflow-y: auto; }
   h2 {
     display: flex; align-items: center; gap: 8px; margin: 18px 0 6px;
@@ -133,7 +137,8 @@ export const DASHBOARD_HTML = `<!doctype html>
   }
   h2::after { content: ''; flex: 1; border-top: 1px solid var(--edge); }
   /* Every section of the left column folds the same way, and remembers it. */
-  .section summary h2 { cursor: pointer; }
+  .section summary { padding: 4px 0; min-height: 24px; }
+  .section summary h2 { cursor: pointer; margin: 14px 0 2px; }
   .section summary:hover h2 { color: var(--ink); }
   .chev { order: 1; font-size: 10px; color: var(--dim); }
   .chev::before { content: '\\25be'; }
@@ -192,7 +197,9 @@ export const DASHBOARD_HTML = `<!doctype html>
   .find { display: flex; gap: 10px; align-items: center; padding: 10px 18px; }
   .find #legend { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; }
   .find .key { white-space: nowrap; }
-  .alert .more { margin-left: auto; flex: none; padding: 0 6px; font-size: 11px; }
+  .alert .more {
+    margin-left: auto; flex: none; padding: 2px 8px; min-height: 24px; font-size: 11px;
+  }
   input[type=search] {
     flex: 1; min-width: 160px; background: var(--panel); color: var(--ink);
     border: 1px solid var(--edge); border-radius: 4px; padding: 4px 10px;
@@ -205,6 +212,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   mark {
     background: var(--masked_bg); color: var(--ink); outline: 1px solid var(--masked);
     border-radius: 2px; padding: 0 1px;
+    box-decoration-break: clone; -webkit-box-decoration-break: clone;
   }
   /* One look per meaning, everywhere: masked values blue, what was held back
      red, search hits gold. The mark a click went to pulses once. */
@@ -227,13 +235,14 @@ export const DASHBOARD_HTML = `<!doctype html>
   .key.back mark::after { content: ' \\21a9'; color: var(--swapped); }
   #legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
   .key {
-    background: none; border: 0; padding: 0; cursor: pointer; color: var(--dim);
-    font-size: 12px;
+    background: none; border: 0; padding: 2px 4px; min-height: 24px; cursor: pointer;
+    color: var(--dim); font-size: 12px;
   }
   .key:hover, .key.on { color: var(--ink); }
   .key.on { outline: 1px solid currentColor; }
   .key mark { padding: 0 5px; font: 600 11px var(--mono); }
   .badge {
+    flex: none; align-self: center;
     margin-left: 8px; padding: 0 6px; border-radius: 8px; font: 600 10px/16px var(--mono);
     background: var(--masked_bg); color: var(--masked);
   }
@@ -268,7 +277,8 @@ export const DASHBOARD_HTML = `<!doctype html>
   .step { display: flex; gap: 8px; margin: 0 0 8px; }
   details.step, .step.call { display: block; }
   /* A folded block says who it came from in the same column as a message. */
-  details.step:not(.out) > summary { display: flex; gap: 8px; }
+  details.step > summary { min-height: 24px; display: flex; align-items: center; }
+  details.step:not(.out) > summary { gap: 8px; }
   details.step:not(.out) > .body { margin-left: calc(var(--label) + 8px); }
   /* Who said it, as a word in its own column: an arrow there read as
      something to click. */
@@ -285,13 +295,13 @@ export const DASHBOARD_HTML = `<!doctype html>
   .turn.latest { border-left-color: var(--silver); }
   .turn_head {
     display: flex; align-items: center; gap: 8px; margin: 0 0 8px -22px; padding-top: 14px;
-    font-size: 12px; font-weight: 600; color: var(--dim);
+    min-height: 24px; font-size: 12px; font-weight: 600; color: var(--dim);
   }
   .turn:first-child .turn_head { padding-top: 0; }
   .turn:not([open]) .turn_head { padding-top: 6px; margin-bottom: 0; }
   .turn_head::before {
-    content: '\\2022'; width: 11px; text-align: center; background: var(--panel);
-    color: var(--dim); font-size: 11px;
+    content: '\\2022'; width: 11px; line-height: 24px; text-align: center;
+    background: var(--panel); color: var(--dim); font-size: 11px;
   }
   .turn_head::after { content: ''; flex: 1; border-top: 1px solid var(--soft); }
   .turn.latest .turn_head, .turn.latest .turn_head::before {
@@ -341,11 +351,19 @@ export const DASHBOARD_HTML = `<!doctype html>
     -webkit-user-select: none;
   }
 
-  @media (max-width: 700px) {
-    main { display: flex; flex-direction: column; overflow-y: auto; }
-    #side { border-right: 0; }
-    #center { min-height: 80vh; }
+  @media (prefers-reduced-motion: reduce) {
+    mark.at, .flag.at, .step.at, mark[data-type=leak].at { animation: none; }
+  }
+  @media (max-width: 960px) {
     .find { flex-wrap: wrap; }
+  }
+  @media (max-width: 700px) {
+    #bar { flex-wrap: wrap; gap: 8px 14px; padding: 8px 14px; }
+    #verdict { padding-left: 14px; }
+    main { display: flex; flex-direction: column; overflow-y: auto; }
+    #side { flex: none; overflow: visible; border-right: 0; }
+    #grip { display: none; }
+    #center { flex: none; min-height: 80vh; }
   }
 </style>
 </head>
@@ -577,7 +595,9 @@ function renderSessions() {
   const rows = list.map((known) => {
     const button = byClass('button', 'pick session' + (known.id === chosen ? ' on' : ''));
     const label = byClass('span', 'label');
-    label.append(byClass('span', 'title', sessionLabel(known)),
+    const title = byClass('span', 'title', sessionLabel(known));
+    title.title = sessionLabel(known);
+    label.append(title,
       byClass('small', '', (known.title ? known.name + ' \\u00b7 ' : '') + clock(known.last)));
     button.appendChild(label);
     if (known.leaked > 0) {
@@ -744,9 +764,16 @@ function renderHead(known) {
     if (entry.text) line.title = entry.text;
     if (entry.type === 'leaked' || (entry.type === 'blocked' && entry.call)) {
       line.classList.add('go');
+      line.setAttribute('role', 'button');
+      line.tabIndex = 0;
       line.title = entry.type === 'leaked' ? 'Go to the message it was found in'
         : 'Go to the call it stopped';
       line.addEventListener('click', () => goTo(entry));
+      line.addEventListener('keydown', (event) => {
+        if (event.target !== line || (event.key !== 'Enter' && event.key !== ' ')) return;
+        event.preventDefault();
+        goTo(entry);
+      });
     }
     return line;
   });
@@ -886,12 +913,6 @@ async function load(id) {
   return true;
 }
 
-function duration(ms) {
-  const minutes = Math.floor(ms / 60000);
-  if (minutes < 60) return minutes + ' min';
-  return Math.floor(minutes / 60) + ' h ' + (minutes % 60) + ' min';
-}
-
 // The answer first: did anything leak, and what is watched for one.
 function renderVerdict(stats, watch) {
   const verdict = byId('verdict');
@@ -919,7 +940,15 @@ function renderVerdict(stats, watch) {
     note = 'Add a watch list to config.json';
   }
   verdict.title = tip;
-  verdict.classList.toggle('go', stats.leaked > 0);
+  const clickable = stats.leaked > 0;
+  verdict.classList.toggle('go', clickable);
+  if (clickable) {
+    verdict.setAttribute('role', 'button');
+    verdict.tabIndex = 0;
+  } else {
+    verdict.removeAttribute?.('role');
+    verdict.removeAttribute?.('tabindex');
+  }
   verdict.replaceChildren(byClass('b', '', title), byClass('span', '', note));
 }
 
@@ -1921,8 +1950,16 @@ for (const section of document.querySelectorAll('.section')) {
 resizable(byId('grip'));
 // Off the list, it takes the newest-first order again.
 byId('sessions').addEventListener('mouseleave', renderSessions);
-byId('verdict').addEventListener('click', () =>
+const verdictEl = byId('verdict');
+verdictEl.addEventListener('click', () =>
   goTo(feed.find((entry) => entry.type === 'leaked')));
+verdictEl.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  const leak = feed.find((entry) => entry.type === 'leaked');
+  if (!leak) return;
+  event.preventDefault();
+  goTo(leak);
+});
 offerNotifications();
 // One poll at a time: a second one started while the first still loads a
 // conversation would ask from the same place and add its entries twice.
