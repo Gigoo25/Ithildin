@@ -40,6 +40,11 @@ export function isNotSecretShaped(value: string): boolean {
   if (/^[A-Z][A-Za-z0-9]*(?:-[A-Z][A-Za-z0-9]*)+$/.test(v)) return true;
   // A number.
   if (/^\d+$/.test(v)) return true;
+  // A MIME media type (`application/x-www-form-urlencoded`, `text/plain`).
+  if (
+    /^(?:application|audio|font|image|message|model|multipart|text|video)\/[a-z0-9.+-]+$/i.test(v)
+  )
+    return true;
   // A dotted lower-case identifier, as a storage key or a setting name.
   if (/^[a-z][a-z0-9]*(?:\.[a-z0-9]+)+$/.test(v)) return true;
   // A reference to a value in code rather than the value: `process.env.API_KEY`,

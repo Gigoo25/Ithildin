@@ -355,3 +355,19 @@ it("keeps a 16-digit value under 2^53 under it, so it stays a JSON number", () =
     expect(BigInt(standIn) <= max).toBe(true);
   }
 });
+
+it("pulls stream hold cut back when buffered text ends with a multi-word stand-in prefix", () => {
+  const b = book();
+  const standIn = b.standIn("pii-gazetteer-name", "Zqxina Velmarr");
+  const first = standIn.split(" ")[0]!;
+  const held = `Hello ${first} `;
+  expect(b.holdPrefixStart(held, held.length)).toBe("Hello ".length);
+  expect(b.holdPrefixStart("Hello world ", 12)).toBe(12);
+  b.clear();
+  expect(b.holdPrefixStart(held, held.length)).toBe(held.length);
+  expect(aliasKind("pii-po-box")).toBe("label");
+  expect(b.standIn("pii-po-box", "P.O. Box 4812")).not.toContain("4812");
+  expect(b.standIn("pii-uk-postcode", "SW1A 1AA")).not.toBe("SW1A 1AA");
+  expect(b.standIn("pii-us-aba-routing", "021000021")).not.toBe("021000021");
+  expect(b.standIn("pii-uk-nhs", "9434765919")).not.toBe("9434765919");
+});

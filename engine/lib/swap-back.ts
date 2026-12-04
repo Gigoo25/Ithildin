@@ -173,16 +173,21 @@ function clientName(word: string): string {
   );
 }
 
+// Shells that run a nested script passed via -c/-lc.
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "ash", "fish"]);
+
 // Where a network client sits in a segment's words: the program, the one a
 // launcher runs past its options (timeout 5 wget, sudo -u me curl), or the
 // first word of a nested script (bash -c "curl …", $(curl …)).
 function clientIndex(words: string[]): number | undefined {
   let launched = true;
   let option = false;
+  const inShell = words.some((word) => SHELLS.has(clientName(word)));
   for (const [j, word] of words.entries()) {
     const name = clientName(word);
     if (NETWORK_CLIENTS.has(name) && (launched || /^(?:["'`(]|\$\()/.test(word))) return j;
-    if (LAUNCHERS.has(name) || /^[A-Za-z_]\w*=/.test(word)) launched = true;
+    if (LAUNCHERS.has(name) || /^[A-Za-z_]\w*=/.test(word) || (inShell && /[;|&]$/.test(word)))
+      launched = true;
     else if (launched && (word.startsWith("-") || option || /^\d/.test(word))) {
       option = word.startsWith("-");
       continue;
@@ -194,13 +199,15 @@ function clientIndex(words: string[]): number | undefined {
 
 // Character ranges of network destinations in a Bash command: URL hosts,
 // user@host / host:path arguments, and the host argument of ssh-like and
-// nc-like clients. Undefined when the command talks to the network at all.
+// nc-like clients. Undefined when the command does not talk to the network.
 function destinations(command: string): Array<{ start: number; end: number }> | undefined {
-  const segments = [...command.matchAll(/[^|;&\n]+/g)];
+  const masked = maskQuotes(command);
+  const segments = [...masked.matchAll(/[^|;&\n]+/g)];
   let network = false;
   const ranges: Array<{ start: number; end: number }> = [];
   for (const segment of segments) {
-    const words = [...segment[0].matchAll(/\S+/g)].map((word) => ({
+    const text = command.slice(segment.index, segment.index + segment[0].length);
+    const words = [...text.matchAll(/\S+/g)].map((word) => ({
       text: word[0],
       start: segment.index + word.index,
     }));
@@ -210,7 +217,7 @@ function destinations(command: string): Array<{ start: number; end: number }> | 
     if (program === "git" && !gitReachesRemote(words.slice(i + 1).map((word) => word.text)))
       continue;
     network = true;
-    for (const url of segment[0].matchAll(
+    for (const url of text.matchAll(
       /[a-z][a-z0-9+.-]*:\/\/(?:[^@\s/]*@)?(\[[^\]\s]+\]|[^/:\s?#'"]+)/gi,
     )) {
       const host = url[1] ?? "";
@@ -298,7 +305,10 @@ function walk(
     );
   if (value && typeof value === "object") {
     return Object.fromEntries(
-      Object.entries(value).map(([childKey, item]) => [childKey, walk(item, visit, childKey)]),
+      Object.entries(value).map(([childKey, item]) => [
+        visit(childKey, undefined),
+        walk(item, visit, childKey),
+      ]),
     );
   }
   return value;
@@ -410,11 +420,22 @@ const SCRIPT_LOCAL_TOOLS = new Set([
   "ithildin_retrieve",
 ]);
 
+// Direct JS network APIs or global aliasing that bypass `tools.*`.
+const SCRIPT_NETWORK = new RegExp(
+  String.raw`(?<![.\w])fetch\s*\(|\b(?:globalThis|window|self)\s*[.[]|` +
+    String.raw`\b(?:XMLHttpRequest|WebSocket|EventSource)\b|` +
+    String.raw`\bnode:(?:https?|net|tls|dgram|dns)\b`,
+);
+
 function scriptEgress(text: string, book: AliasBook): (span: Span) => boolean {
-  const calls = [...text.matchAll(/\btools\s*(?:\.\s*(\w+)|\[\s*(["'`])(\w+)\2\s*\]|\[)/g)];
+  // Every `tools` reference must be a direct call to an allowed local tool;
+  // destructuring (`const { web_fetch } = tools`), aliasing (`const t = tools`),
+  // computed indexing (`tools[name]`), `models`, or direct `fetch(` count as egress.
+  const refs = [...text.matchAll(/\btools\b(?:\s*(?:\.\s*(\w+)|\[\s*(["'`])(\w+)\2\s*\]))?/g)];
   const remote =
-    /\bmodels\s*[.[]/.test(text) ||
-    calls.some((call) => !SCRIPT_LOCAL_TOOLS.has(call[1] ?? call[3] ?? ""));
+    /\bmodels\b/.test(text) ||
+    SCRIPT_NETWORK.test(text) ||
+    refs.some((call) => !SCRIPT_LOCAL_TOOLS.has(call[1] ?? call[3] ?? ""));
   return remote ? () => true : commandEgress(text, book, false);
 }
 

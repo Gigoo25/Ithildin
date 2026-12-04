@@ -6,16 +6,26 @@ import {
   isPrivateIpv6,
   isReservedIpv4,
   isReservedIpv6,
+  isValidIpv4,
   luhn,
+  validateBitcoinAddress,
+  validateBrCpf,
+  validateCaSin,
   validateChineseID,
   validateCodiceFiscale,
+  validateDiscordBotToken,
   validateFrenchNIR,
   validateGermanIdNr,
   validateJapanesePhone,
   validateKoreanBRN,
   validateKoreanRRN,
   validateMyNumber,
+  validateNostrNsec,
+  validatePassportMrz,
   validateSpanishNIF,
+  validateUkNhs,
+  validateUsAbaRouting,
+  validateWifPrivateKey,
 } from "./validators.ts";
 
 // Specimen numbers from the issuers' own documentation, or bodies made up here
@@ -109,6 +119,89 @@ describe("checksums", () => {
     expect(validateJapanesePhone("01-02-2024")).toBe(false);
     expect(validateJapanesePhone("12-3456-7890")).toBe(false);
   });
+
+  it("Bitcoin addresses, WIF keys, Nostr nsec and Discord bot tokens", () => {
+    expect(validateBitcoinAddress("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")).toBe(true);
+    expect(validateBitcoinAddress("3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy")).toBe(true);
+    expect(validateBitcoinAddress("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")).toBe(true);
+    expect(validateBitcoinAddress("BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4")).toBe(true);
+    expect(
+      validateBitcoinAddress("bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3"),
+    ).toBe(true);
+    expect(
+      validateBitcoinAddress("bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0"),
+    ).toBe(true);
+    // Mixed case, wrong bech32 spec for v1, bad checksum, non-Base58 char.
+    expect(validateBitcoinAddress("bc1Qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")).toBe(false);
+    expect(
+      validateBitcoinAddress(
+        "bc1pw508d6qejxtdg4y5r3zarvary0c5xw7kw508d6qejxtdg4y5r3zarvary0c5xw7k7grplx",
+      ),
+    ).toBe(false);
+    expect(validateBitcoinAddress("1A2B3C4D5E6F7G8H9J2K3M4N5P6Q7R8")).toBe(false);
+    expect(validateBitcoinAddress("10OIl")).toBe(false);
+
+    expect(validateWifPrivateKey("5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ")).toBe(true);
+    expect(validateWifPrivateKey("KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn")).toBe(
+      true,
+    );
+    expect(validateWifPrivateKey("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")).toBe(false);
+    expect(validateWifPrivateKey(`5${"J".repeat(50)}`)).toBe(false);
+
+    expect(
+      validateNostrNsec("nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5"),
+    ).toBe(true);
+    expect(
+      validateNostrNsec("nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe6"),
+    ).toBe(false);
+    expect(validateNostrNsec("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")).toBe(false);
+
+    const snowflake = Buffer.from("123456789012345678").toString("base64url");
+    expect(validateDiscordBotToken(`${snowflake}.GhIjKl.${"A".repeat(27)}`)).toBe(true);
+    expect(validateDiscordBotToken(`${snowflake}.short.${"A".repeat(27)}`)).toBe(false);
+    expect(validateDiscordBotToken(`${snowflake}.GhIjKl.short`)).toBe(false);
+    expect(validateDiscordBotToken("only.two")).toBe(false);
+    const badId = Buffer.from("not-a-snowflake").toString("base64url");
+    expect(validateDiscordBotToken(`${badId}.GhIjKl.${"A".repeat(27)}`)).toBe(false);
+  });
+
+  it("UK NHS, Canadian SIN, Brazilian CPF, US ABA routing, ICAO MRZ and IPv4 octets", () => {
+    onlyCheck(validateUkNhs, "9434765919");
+    expect(validateUkNhs("943 476 5900")).toBe(true);
+    expect(validateUkNhs("9434765960")).toBe(false);
+    expect(validateUkNhs("1111111111")).toBe(false);
+    expect(validateUkNhs("12345")).toBe(false);
+
+    onlyCheck(validateCaSin, "130692544");
+    expect(validateCaSin("130-692-544")).toBe(true);
+    expect(validateCaSin("046454286")).toBe(false);
+    expect(validateCaSin("846454286")).toBe(false);
+    expect(validateCaSin("111111111")).toBe(false);
+
+    expect(validateBrCpf("529.982.247-25")).toBe(true);
+    expect(validateBrCpf("529.982.247-26")).toBe(false);
+    expect(validateBrCpf("529.982.247-15")).toBe(false);
+    expect(validateBrCpf("111.111.111-11")).toBe(false);
+    expect(validateBrCpf("12345")).toBe(false);
+
+    for (const aba of ["021000021", "211370545", "611000606", "800000006"])
+      expect(validateUsAbaRouting(aba)).toBe(true);
+    expect(validateUsAbaRouting("501234567")).toBe(false);
+    expect(validateUsAbaRouting("021000022")).toBe(false);
+    expect(validateUsAbaRouting("12345")).toBe(false);
+
+    const mrz = "L898902C36UTO7408122F1204159ZE184226B<<<<<10";
+    expect(validatePassportMrz(mrz)).toBe(true);
+    expect(validatePassportMrz(`${mrz.slice(0, 9)}7${mrz.slice(10)}`)).toBe(false);
+    expect(validatePassportMrz(`${mrz.slice(0, 19)}3${mrz.slice(20)}`)).toBe(false);
+    expect(validatePassportMrz(`${mrz.slice(0, 27)}8${mrz.slice(28)}`)).toBe(false);
+    expect(validatePassportMrz(`${mrz.slice(0, 43)}7`)).toBe(false);
+    expect(validatePassportMrz("short")).toBe(false);
+
+    expect(isValidIpv4("192.168.1.1")).toBe(true);
+    expect(isValidIpv4("256.1.1.1")).toBe(false);
+    expect(isValidIpv4("1.2.3")).toBe(false);
+  });
 });
 
 describe("reserved addresses", () => {
@@ -198,6 +291,16 @@ it("every configured validator name resolves", () => {
     "resident-id-cn",
     "public-ipv4",
     "public-ipv6",
+    "btc-address",
+    "wif-private-key",
+    "nostr-nsec",
+    "discord-bot-token",
+    "valid-ipv4",
+    "uk-nhs",
+    "ca-sin",
+    "br-cpf",
+    "us-aba-routing",
+    "passport-mrz",
   ]) {
     expect(typeof getValidator(name)).toBe("function");
   }

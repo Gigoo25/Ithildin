@@ -125,7 +125,7 @@ function describeGuard(out: (text: string) => void): number {
     .join(", ");
   out(`guard: protect ${policy.protect.length}, ${lists}\n`);
   const watch = watchPolicy();
-  const known = watch.known ? "on" : "off";
+  const known = watch.known ? (watch.knownAction === "block" ? "on (block)" : "on") : "off";
   out(`watch: ${watch.terms.length} string(s), ${watch.action}, known ${known}\n`);
   const problems = [...policy.problems, ...watch.problems];
   for (const problem of problems) out(`problem: ${problem}\n`);

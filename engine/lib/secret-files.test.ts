@@ -53,6 +53,52 @@ describe("isSecretFile", () => {
     expect(isDotenvFile("id_rsa")).toBe(false);
   });
 
+  it("blocks cloud, CLI, vault, key and system credential paths", () => {
+    for (const file of [
+      ".git-credentials",
+      ".pgpass",
+      ".my.cnf",
+      ".vault-token",
+      ".htpasswd",
+      "config/master.key",
+      "config/credentials.yml.enc",
+      "infra/terraform.tfstate",
+      "infra/terraform.tfstate.backup",
+      "deploy/secrets.yaml",
+      "deploy/secrets.yml",
+      "deploy/secrets.json",
+      "deploy/secrets.toml",
+      "ssh/server.ppk",
+      "certs/keystore.jks",
+      "pass/vault.kdbx",
+      "apple/AuthKey.p8",
+      ".aws/credentials",
+      ".config/glab-cli/config.yml",
+      ".terraform.d/credentials.tfrc.json",
+      ".config/gcloud/credentials.db",
+      ".config/gcloud/legacy_credentials/user/adc.json",
+      ".azure/msal_token_cache.json",
+      ".gnupg/private-keys-v1.d/key.key",
+      ".gnupg/secring.gpg",
+      ".config/sops/age/keys.txt",
+      ".config/rclone/rclone.conf",
+      ".cargo/credentials.toml",
+      ".gem/credentials",
+      ".composer/auth.json",
+      ".local/share/opencode/auth.json",
+      ".codex/auth.json",
+      ".fly/config.yml",
+      ".config/doctl/config.yaml",
+      "/etc/shadow",
+      "/etc/wireguard/wg0.conf",
+      "/etc/NetworkManager/system-connections/Home.nmconnection",
+    ]) {
+      expect([file, isSecretFile(file)]).toEqual([file, true]);
+    }
+    expect(isSecretFile("secrets.yaml.example")).toBe(false);
+    expect(isSecretFile("app/credentials.ts")).toBe(false);
+  });
+
   it("accepts empty and ordinary paths", () => {
     expect(isSecretFile("")).toBe(false);
     expect(isSecretFile("README.md")).toBe(false);

@@ -31,7 +31,7 @@ beforeAll(() => {
   write(
     {
       protect: [join(dir, "infra")],
-      outsideTools: ["mcp__jira__*"],
+      outsideTools: ["mcp__crm__*"],
       sendTools: ["mcp__mail__*"],
       reviewedTools: ["mcp__db__run_query"],
     },
@@ -55,9 +55,9 @@ describe("guard policy", () => {
   });
 
   it("reads the listed tools as outside reads and sends", () => {
-    expect(readsOutside("mcp__jira__get_issue", {})).toBe(true);
+    expect(readsOutside("mcp__crm__get_record", {})).toBe(true);
     expect(sendsOut("mcp__mail__draft", {})).toBe(true);
-    expect(sendsOut("mcp__jira__get_issue", {})).toBe(false);
+    expect(sendsOut("mcp__crm__get_record", {})).toBe(false);
   });
 
   it("leaves reviewed and send-listed tools out of the unguarded count", () => {
@@ -71,9 +71,9 @@ describe("guard policy", () => {
   });
 
   it("re-reads the file when it changes", () => {
-    write({ outsideTools: ["mcp__wiki__*"] }, 2_000);
-    expect(readsOutside("mcp__jira__get_issue", {})).toBe(false);
-    expect(readsOutside("mcp__wiki__page", {})).toBe(true);
+    write({ outsideTools: ["mcp__vault__*"] }, 2_000);
+    expect(readsOutside("mcp__crm__get_record", {})).toBe(false);
+    expect(readsOutside("mcp__vault__read_note", {})).toBe(true);
     expect(guardPolicy().protect).toEqual([]);
   });
 

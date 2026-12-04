@@ -2,20 +2,20 @@
 // page shows "claude 2" for the second Claude session this proxy has seen,
 // with the id's first characters beside it for the one who needs them.
 
+import { shortSession } from "./events.ts";
+
 // Bounds memory across many short sessions. A dropped session that comes back
 // gets a new number, so a name never stands for two sessions.
 const NAMES_MAX = 1000;
 
 export interface SessionTitle {
-  // The id's first characters, as on the dashboard's events.
+  // The id's short form, as on the dashboard's events.
   id: string;
   name: string;
   title?: string;
   // True when the title came from the conversation rather than an agent.
   guessed?: boolean;
 }
-
-const ID_CHARS = 8;
 
 // Where a title came from, so a better one may replace a worse and never the
 // other way round: what the user typed beats what an agent made up, and what an
@@ -61,7 +61,7 @@ export class SessionNames {
     return [...this.names].map(([id, name]) => {
       const title = this.titles.get(id);
       return {
-        id: id.slice(0, ID_CHARS),
+        id: shortSession(id),
         name,
         ...(title?.title ? { title: title.title } : {}),
         ...(title && title.from === GUESS ? { guessed: true } : {}),

@@ -33,6 +33,7 @@
 //
 // Read again whenever the file changes. The engine ignores the section.
 
+import { encodedBlocks } from "../engine/lib/encoded.ts";
 import { inventoryLiterals, readConfigFile } from "../engine/lib/rules.ts";
 import { memoHash } from "./memo-hash.ts";
 import { configKey, guardConfigFile } from "./policy.ts";
@@ -54,6 +55,7 @@ export interface WatchPolicy {
   terms: string[];
   action: WatchAction;
   known: boolean;
+  knownAction: WatchAction;
   // What was wrong with the section, already left out.
   problems: string[];
 }
@@ -77,8 +79,10 @@ export interface WatchHit {
 }
 
 function empty(problems: string[] = []): WatchPolicy {
-  return { terms: [], action: "flag", known: true, problems };
+  return { terms: [], action: "flag", known: true, knownAction: "flag", problems };
 }
+
+const WATCH_KEYS = new Set(["terms", "action", "known", "knownAction"]);
 
 export function parseWatchPolicy(config: unknown): WatchPolicy {
   const watch = (config as { watch?: unknown } | undefined)?.watch;
@@ -88,10 +92,10 @@ export function parseWatchPolicy(config: unknown): WatchPolicy {
   const record = watch as Record<string, unknown>;
   const policy = empty();
   for (const key of Object.keys(record))
-    if (key !== "terms" && key !== "action" && key !== "known")
-      policy.problems.push(`"watch.${key}" is not a watch setting`);
+    if (!WATCH_KEYS.has(key)) policy.problems.push(`"watch.${key}" is not a watch setting`);
   readAction(record.action, policy);
   readKnown(record.known, policy);
+  readKnownAction(record.knownAction, policy);
   readTerms(record.terms, policy);
   return policy;
 }
@@ -106,6 +110,12 @@ function readKnown(value: unknown, policy: WatchPolicy): void {
   if (value === undefined) return;
   if (typeof value === "boolean") policy.known = value;
   else policy.problems.push(`"watch.known" must be true or false`);
+}
+
+function readKnownAction(value: unknown, policy: WatchPolicy): void {
+  if (value === undefined) return;
+  if (value === "flag" || value === "block") policy.knownAction = value;
+  else policy.problems.push(`"watch.knownAction" must be "flag" or "block"`);
 }
 
 function readTerms(value: unknown, policy: WatchPolicy): void {
@@ -199,10 +209,14 @@ function stands(text: string, candidate: Candidate, start: number): boolean {
   return !TOKEN_CHAR.test(text[start - 1] ?? "") && !TOKEN_CHAR.test(text[end] ?? "");
 }
 
-function knownIn(text: string, index: KnownIndex): string[] {
-  if (index.byWord.size === 0 && index.loose.length === 0) return [];
+function knownIn(text: string, index: KnownIndex): Map<string, number> {
+  const found = new Map<string, number>();
+  if (index.byWord.size === 0 && index.loose.length === 0) return found;
   const lower = text.toLowerCase();
-  const found: string[] = [];
+  const sameLen = lower.length === text.length;
+  const add = (literal: string, start: number) => {
+    if (!found.has(literal)) found.set(literal, start);
+  };
   // Each value is looked up in the string it is compared in: lowercasing can
   // lengthen a text ("İ"), and a word's place in one is then not its place in
   // the other.
@@ -210,25 +224,30 @@ function knownIn(text: string, index: KnownIndex): string[] {
     for (const match of subject.matchAll(TOKEN)) {
       const candidates = index.byWord.get(match[0]);
       if (!candidates) continue;
-      for (const candidate of candidates)
-        if (
-          candidate.caseSensitive === caseSensitive &&
-          stands(subject, candidate, match.index - candidate.lead)
-        )
-          found.push(candidate.literal);
+      for (const candidate of candidates) {
+        const start = match.index - candidate.lead;
+        if (candidate.caseSensitive === caseSensitive && stands(subject, candidate, start))
+          add(candidate.literal, caseSensitive || sameLen ? start : -1);
+      }
     }
   };
   scan(text, true);
   if (index.insensitive) scan(lower, false);
-  for (const candidate of index.loose)
-    if ((candidate.caseSensitive ? text : lower).includes(candidate.text))
-      found.push(candidate.literal);
+  for (const candidate of index.loose) {
+    const start = (candidate.caseSensitive ? text : lower).indexOf(candidate.text);
+    if (start >= 0) add(candidate.literal, candidate.caseSensitive || sameLen ? start : -1);
+  }
   return found;
 }
 
-function termsIn(text: string, terms: string[]): string[] {
+function termsIn(text: string, terms: string[]): Array<[string, number]> {
   const lower = text.toLowerCase();
-  return terms.filter((term) => lower.includes(term.toLowerCase()));
+  const out: Array<[string, number]> = [];
+  for (const term of terms) {
+    const start = lower.indexOf(term.toLowerCase());
+    if (start >= 0) out.push([term, start]);
+  }
+  return out;
 }
 
 function decoded(text: string): string {
@@ -246,13 +265,11 @@ interface Scan {
   counts: Map<string, number>;
 }
 
-function note(scan: Scan, found: Omit<WatchHit, "start">, text: string): void {
+function note(scan: Scan, found: Omit<WatchHit, "start">, start: number): void {
   const key = `${found.source}\0${found.value}`;
   const count = scan.counts.get(key) ?? 0;
   if (count >= LOCATIONS_PER_TERM || scan.hits.length >= HITS_MAX) return;
   scan.counts.set(key, count + 1);
-  // Terms match in any case, so the place is found the same way.
-  const start = text.toLowerCase().indexOf(found.value.toLowerCase());
   scan.hits.push({ ...found, start });
 }
 
@@ -264,10 +281,11 @@ function note(scan: Scan, found: Omit<WatchHit, "start">, text: string): void {
 const MEMO_MIN_CHARS = 32;
 const MEMO_MAX = 50_000;
 const memoKey = memoHash();
+type MatchList = Array<[string, number]>;
 const memo = {
   lists: "",
   index: indexKnown([]),
-  found: new Map<number | bigint, [string[], string[]]>(),
+  found: new Map<number | bigint, [MatchList, MatchList]>(),
 };
 
 function memoFor(terms: string[], known: KnownValue[]): KnownIndex {
@@ -280,37 +298,45 @@ function memoFor(terms: string[], known: KnownValue[]): KnownIndex {
   return memo.index;
 }
 
-function foundIn(scan: Scan, text: string): [string[], string[]] {
-  const scanned = (): [string[], string[]] => [
-    termsIn(text, scan.terms),
-    [...new Set(knownIn(text, scan.index))],
-  ];
-  if (text.length < MEMO_MIN_CHARS) return scanned();
+function scanMatches(scan: Scan, text: string): [MatchList, MatchList] {
+  const terms = new Map<string, number>(termsIn(text, scan.terms));
+  const known = knownIn(text, scan.index);
+  for (const block of encodedBlocks(text)) {
+    for (const part of block.decoded) {
+      for (const [term] of termsIn(part, scan.terms)) if (!terms.has(term)) terms.set(term, -1);
+      for (const [lit] of knownIn(part, scan.index)) if (!known.has(lit)) known.set(lit, -1);
+    }
+  }
+  return [[...terms], [...known]];
+}
+
+function foundIn(scan: Scan, text: string): [MatchList, MatchList] {
+  if (text.length < MEMO_MIN_CHARS) return scanMatches(scan, text);
   const key = memoKey(text);
   const known = memo.found.get(key);
   if (known) return known;
   if (memo.found.size >= MEMO_MAX) memo.found.clear();
-  const found = scanned();
+  const found = scanMatches(scan, text);
   memo.found.set(key, found);
   return found;
 }
 
 function scanText(scan: Scan, text: string, where: string): void {
   const [terms, known] = foundIn(scan, text);
-  for (const value of terms) note(scan, { value, source: "watch", where }, text);
-  for (const value of known) note(scan, { value, source: "known", where }, text);
+  for (const [value, start] of terms) note(scan, { value, source: "watch", where }, start);
+  for (const [value, start] of known) note(scan, { value, source: "known", where }, start);
 }
 
 function walk(scan: Scan, value: unknown, path: string, depth: number): void {
   if (typeof value === "string") scanText(scan, value, path);
-  else if (depth < DEPTH_MAX && value && typeof value === "object")
-    for (const [key, child] of Object.entries(value))
-      walk(
-        scan,
-        child,
-        Array.isArray(value) ? `${path}[${key}]` : path ? `${path}.${key}` : key,
-        depth + 1,
-      );
+  else if (depth < DEPTH_MAX && value && typeof value === "object") {
+    const isArray = Array.isArray(value);
+    for (const [key, child] of Object.entries(value)) {
+      const next = isArray ? `${path}[${key}]` : path ? `${path}.${key}` : key;
+      if (!isArray) scanText(scan, key, `${next} (key)`);
+      walk(scan, child, next, depth + 1);
+    }
+  }
 }
 
 // Every watched string in the request about to be sent: in its redacted body

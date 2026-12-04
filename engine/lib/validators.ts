@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   isAwsSecret,
   isCustomerNumber,
@@ -428,6 +429,195 @@ export function validateJapanesePhone(input: string): boolean {
   return true;
 }
 
+// ── Crypto, token, financial and additional national ID checksums ────────────
+
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BECH32_GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+
+function decodeBase58Check(input: string): Buffer | null {
+  let value = 0n;
+  for (const ch of input) {
+    const idx = BASE58.indexOf(ch);
+    if (idx < 0) return null;
+    value = value * 58n + BigInt(idx);
+  }
+  const bytes: number[] = [];
+  while (value > 0n) {
+    bytes.push(Number(value & 0xffn));
+    value >>= 8n;
+  }
+  for (const ch of input) {
+    if (ch !== "1") break;
+    bytes.push(0);
+  }
+  bytes.reverse();
+  if (bytes.length < 5) return null;
+  const payload = Buffer.from(bytes.slice(0, -4));
+  const sum = createHash("sha256").update(createHash("sha256").update(payload).digest()).digest();
+  for (let i = 0; i < 4; i++) if (bytes[bytes.length - 4 + i] !== sum[i]) return null;
+  return payload;
+}
+
+function bech32Polymod(values: number[]): number {
+  let chk = 1;
+  for (const v of values) {
+    const b = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) if ((b >>> i) & 1) chk ^= BECH32_GEN[i]!;
+  }
+  return chk;
+}
+
+function decodeBech32(
+  input: string,
+): { hrp: string; data: number[]; spec: "bech32" | "bech32m" } | null {
+  if (input.length > 90 || (input !== input.toLowerCase() && input !== input.toUpperCase()))
+    return null;
+  const lower = input.toLowerCase();
+  const sep = lower.lastIndexOf("1");
+  if (sep < 1 || lower.length - sep - 1 < 6) return null;
+  const hrp = lower.slice(0, sep);
+  const values: number[] = [];
+  for (let i = sep + 1; i < lower.length; i++) {
+    const idx = BECH32.indexOf(lower[i]!);
+    if (idx < 0) return null;
+    values.push(idx);
+  }
+  const expanded: number[] = [];
+  for (let i = 0; i < hrp.length; i++) expanded.push(hrp.charCodeAt(i) >>> 5);
+  expanded.push(0);
+  for (let i = 0; i < hrp.length; i++) expanded.push(hrp.charCodeAt(i) & 31);
+  const mod = bech32Polymod(expanded.concat(values));
+  if (mod !== 1 && mod !== 0x2bc830a3) return null;
+  return { hrp, data: values.slice(0, -6), spec: mod === 1 ? "bech32" : "bech32m" };
+}
+
+function convert5to8(data: number[]): number[] | null {
+  let acc = 0;
+  let bits = 0;
+  const out: number[] = [];
+  for (const v of data) {
+    acc = (acc << 5) | v;
+    bits += 5;
+    while (bits >= 8) {
+      bits -= 8;
+      out.push((acc >>> bits) & 0xff);
+    }
+  }
+  if (bits >= 5 || ((acc << (8 - bits)) & 0xff) !== 0) return null;
+  return out;
+}
+
+export function validateBitcoinAddress(input: string): boolean {
+  if (/^bc1/i.test(input)) {
+    const dec = decodeBech32(input);
+    if (!dec || dec.hrp !== "bc" || dec.data.length < 1) return false;
+    const version = dec.data[0]!;
+    if (version > 16) return false;
+    if ((version === 0 && dec.spec !== "bech32") || (version > 0 && dec.spec !== "bech32m"))
+      return false;
+    const prog = convert5to8(dec.data.slice(1));
+    if (!prog) return false;
+    return version === 0
+      ? prog.length === 20 || prog.length === 32
+      : prog.length >= 2 && prog.length <= 40;
+  }
+  const payload = decodeBase58Check(input);
+  return payload !== null && payload.length === 21 && (payload[0] === 0x00 || payload[0] === 0x05);
+}
+
+export function validateWifPrivateKey(input: string): boolean {
+  const payload = decodeBase58Check(input);
+  if (!payload || payload[0] !== 0x80) return false;
+  return payload.length === 33 || (payload.length === 34 && payload[33] === 0x01);
+}
+
+export function validateNostrNsec(input: string): boolean {
+  const dec = decodeBech32(input);
+  if (!dec || dec.hrp !== "nsec" || dec.spec !== "bech32") return false;
+  const raw = convert5to8(dec.data);
+  return raw !== null && raw.length === 32;
+}
+
+export function validateDiscordBotToken(input: string): boolean {
+  const parts = input.split(".");
+  if (parts.length !== 3) return false;
+  const [idPart, tsPart, sigPart] = parts as [string, string, string];
+  if (tsPart.length !== 6 || sigPart.length < 27 || sigPart.length > 38) return false;
+  const decoded = Buffer.from(idPart, "base64url").toString("utf8");
+  return /^\d{17,20}$/.test(decoded);
+}
+
+export function isValidIpv4(ip: string): boolean {
+  const octets = ip.split(".");
+  return octets.length === 4 && octets.every((o) => /^\d{1,3}$/.test(o) && Number(o) <= 255);
+}
+
+export function validateUkNhs(input: string): boolean {
+  const digits = input.replace(/\D/g, "");
+  if (digits.length !== 10 || /^(\d)\1{9}$/.test(digits)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += Number(digits[i]) * (10 - i);
+  const rem = 11 - (sum % 11);
+  if (rem === 10) return false;
+  const check = rem === 11 ? 0 : rem;
+  return check === Number(digits[9]);
+}
+
+export function validateCaSin(input: string): boolean {
+  const digits = input.replace(/\D/g, "");
+  if (digits.length !== 9 || /^[08]/.test(digits) || /^(\d)\1{8}$/.test(digits)) return false;
+  return luhn(digits);
+}
+
+export function validateBrCpf(input: string): boolean {
+  const digits = input.replace(/\D/g, "");
+  if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
+  for (const len of [9, 10]) {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(digits[i]) * (len + 1 - i);
+    const check = ((sum * 10) % 11) % 10;
+    if (check !== Number(digits[len])) return false;
+  }
+  return true;
+}
+
+export function validateUsAbaRouting(input: string): boolean {
+  const digits = input.replace(/\D/g, "");
+  if (digits.length !== 9) return false;
+  const prefix = Number(digits.slice(0, 2));
+  const validPrefix =
+    (prefix >= 0 && prefix <= 12) ||
+    (prefix >= 21 && prefix <= 32) ||
+    (prefix >= 61 && prefix <= 72) ||
+    prefix === 80;
+  if (!validPrefix) return false;
+  const d = [...digits].map(Number);
+  const sum = 3 * (d[0]! + d[3]! + d[6]!) + 7 * (d[1]! + d[4]! + d[7]!) + (d[2]! + d[5]! + d[8]!);
+  return sum % 10 === 0;
+}
+
+function icaoCheckDigit(field: string): number {
+  const weights = [7, 3, 1];
+  let sum = 0;
+  for (let i = 0; i < field.length; i++) {
+    const code = field.charCodeAt(i);
+    const val = code === 60 ? 0 : code <= 57 ? code - 48 : code - 55;
+    sum += val * weights[i % 3]!;
+  }
+  return sum % 10;
+}
+
+export function validatePassportMrz(input: string): boolean {
+  if (input.length !== 44) return false;
+  if (icaoCheckDigit(input.slice(0, 9)) !== Number(input[9])) return false;
+  if (icaoCheckDigit(input.slice(13, 19)) !== Number(input[19])) return false;
+  if (icaoCheckDigit(input.slice(21, 27)) !== Number(input[27])) return false;
+  const composite = input.slice(0, 10) + input.slice(13, 20) + input.slice(21, 43);
+  return icaoCheckDigit(composite) === Number(input[43]);
+}
+
 const VALIDATORS: Readonly<Record<string, (str: string) => boolean>> = {
   "customer-number": isCustomerNumber,
   "nino-uk": isNationalInsurance,
@@ -450,6 +640,16 @@ const VALIDATORS: Readonly<Record<string, (str: string) => boolean>> = {
   "public-ipv4": (ip: string) => !isReservedIpv4(ip),
   "public-ipv6": (ip: string) => !isReservedIpv6(ip),
   "private-ipv6": isPrivateIpv6,
+  "valid-ipv4": isValidIpv4,
+  "btc-address": validateBitcoinAddress,
+  "wif-private-key": validateWifPrivateKey,
+  "nostr-nsec": validateNostrNsec,
+  "discord-bot-token": validateDiscordBotToken,
+  "uk-nhs": validateUkNhs,
+  "ca-sin": validateCaSin,
+  "br-cpf": validateBrCpf,
+  "us-aba-routing": validateUsAbaRouting,
+  "passport-mrz": validatePassportMrz,
 };
 
 export function getValidator(name: string): ((str: string) => boolean) | undefined {

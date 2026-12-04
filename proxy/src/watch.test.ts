@@ -57,12 +57,14 @@ describe("parsing the watch section", () => {
       terms: [],
       action: "flag",
       known: true,
+      knownAction: "flag",
       problems: [],
     });
     expect(parseWatchPolicy({ watch: { terms: ["acme-lab", "Falcon X"] } })).toEqual({
       terms: ["acme-lab", "Falcon X"],
       action: "flag",
       known: true,
+      knownAction: "flag",
       problems: [],
     });
     expect(parseWatchPolicy({ watch: { terms: ["acme-lab"], action: "block" } }).action).toBe(
@@ -231,7 +233,13 @@ describe("the policy file", () => {
     setWatch({ terms: ["second-term"], action: "block" });
     expect(watchPolicy()).toMatchObject({ terms: ["second-term"], action: "block" });
     rmSync(config);
-    expect(watchPolicy()).toEqual({ terms: [], action: "flag", known: true, problems: [] });
+    expect(watchPolicy()).toEqual({
+      terms: [],
+      action: "flag",
+      known: true,
+      knownAction: "flag",
+      problems: [],
+    });
   });
 });
 
@@ -383,5 +391,45 @@ describe("the proxy", () => {
       [],
     );
     setRuntimeInventory([]);
+  });
+
+  it("blocks known leaks with knownAction block, scanning encoded text and keys", async () => {
+    expect(parseWatchPolicy({ watch: { knownAction: "block" } }).knownAction).toBe("block");
+    expect(parseWatchPolicy({ watch: { knownAction: "bad" } }).problems).toEqual([
+      `"watch.knownAction" must be "flag" or "block"`,
+    ]);
+    const b64 = Buffer.from("deploy to zeta-host now").toString("base64");
+    const known = [word("zeta-host"), word("QXRT", true)];
+    expect(found(["zeta-host"], messages(b64))).toHaveLength(1);
+    expect(found([], messages({ "zeta-host": "ok" }), "/", "", known)).toHaveLength(1);
+    // Exact start offset when a rejected prefix precedes a valid token/case hit.
+    expect(found([], messages("myzeta-host zeta-host"), "/", "", known)[0]!.start).toBe(12);
+    expect(found([], messages("qxrt QXRT"), "/", "", known)[0]!.start).toBe(5);
+
+    setRuntimeInventory([
+      { id: "zeta", literal: "zeta-host", match: "token", caseSensitive: false },
+    ]);
+    setWatch({ knownAction: "block" });
+    try {
+      const handler = createHandler(DEFAULT_ROUTES, upstream);
+      const thinking = { type: "thinking", thinking: "I will use ZETA-HOST", signature: "sig" };
+      const response = await handler(
+        new Request("http://127.0.0.1/anthropic/v1/messages", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            messages: [
+              { role: "user", content: "start" },
+              { role: "assistant", content: [thinking, { type: "text", text: "ok" }] },
+              { role: "user", content: "go on" },
+            ],
+          }),
+        }),
+      );
+      expect(response.status).toBe(403);
+    } finally {
+      setRuntimeInventory([]);
+      setWatch({ terms: [] });
+    }
   });
 });

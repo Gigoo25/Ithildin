@@ -3,13 +3,55 @@ import { assertScanBudget, type Category, type LocatedFinding } from "./rules.ts
 import type { ScalarEnvelope } from "./redaction-spans.ts";
 const SECRET_LABELS = new Set([
   "password",
+  "passwd",
+  "pwd",
+  "passphrase",
+  "clientpassword",
+  "dbpassword",
   "clientsecret",
+  "apisecret",
+  "appsecret",
+  "sharedsecret",
+  "jwtsecret",
+  "oauthsecret",
+  "signingsecret",
+  "webhooksecret",
   "apikey",
+  "apitoken",
+  "secretkey",
+  "signingkey",
+  "encryptionkey",
+  "masterkey",
+  "servicekey",
   "accesstoken",
   "refreshtoken",
+  "authtoken",
+  "bearertoken",
+  "sessiontoken",
+  "oauthtoken",
+  "idtoken",
   "privatekey",
 ]);
-const PII_LABELS = new Set(["accountnumber", "bankaccountnumber", "passportnumber"]);
+const PII_LABELS = new Set([
+  "accountnumber",
+  "bankaccountnumber",
+  "passportnumber",
+  "ssn",
+  "socialsecuritynumber",
+  "taxid",
+  "nationalid",
+  "driverslicense",
+  "routingnumber",
+  "iban",
+  "creditcard",
+  "creditcardnumber",
+  "cardnumber",
+  "dateofbirth",
+  "birthdate",
+  "phonenumber",
+  "homeaddress",
+  "streetaddress",
+]);
 // `password = ${DB_PASSWORD}` names where the value lives and holds none, as
 // isLiteralPassword already reads it; a default (`${X:-...}`) may hold one.
 const REFERENCE_ONLY = /^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/;
@@ -21,10 +63,12 @@ const isReferencePath = (value: string) =>
   PATH_ONLY.test(value) &&
   (/_|[a-z][A-Z]/.test(value.replace(/^\w+\./, "")) || value.split(".").length > 2);
 const normLabel = (key: string) => key.toLowerCase();
-const normalize = (key: string) => normLabel(key).replace(/_/g, "");
-// Retain the existing document ceiling. Exceeding it is now explicit omission,
-// not an unreported structured-detection miss. The change increases no threshold.
-export const STRUCTURED_MAX_CHARS = 65536;
+const normalize = (key: string) => normLabel(key).replace(/[_-]/g, "");
+// Document ceiling for JSON inspection. Exceeding it omits the document rather
+// than missing nested sensitive fields; non-JSON starting with `[` or `{`
+// (logs, INI/TOML sections, code blocks) is rejected before the ceiling.
+export const STRUCTURED_MAX_CHARS = 1_048_576;
+const ASSIGNMENT_LINE_MAX_CHARS = 65_536;
 export interface DocumentScan {
   status: "text" | "json" | "malformed" | "incomplete";
   findings: LocatedFinding[];
@@ -150,12 +194,38 @@ function walkJson(text: string, result: DocumentScan, check: () => void): void {
   }
 }
 
+// A valid JSON object opens with `{}` or `{"`; a valid JSON array opens with
+// `]`, `"`, `{`, nested `[`, a JSON number, or true/false/null followed by `,`
+// or `]`. Logs (`[2026-...]`), INI/TOML (`[Unit]`, `[[servers]]`) and code
+// blocks (`{ const x }`) fail here so large non-JSON never hits the ceiling.
+function looksLikeJsonStart(trimmed: string, check: () => void): boolean {
+  let i = 0;
+  if (trimmed[0] === "{") {
+    i = 1;
+    while (i < trimmed.length && /\s/.test(trimmed[i]!)) {
+      if ((i & 0x3ff) === 0) check();
+      i++;
+    }
+    return trimmed[i] === '"' || trimmed[i] === "}";
+  }
+  while (i < trimmed.length && (trimmed[i] === "[" || /\s/.test(trimmed[i]!))) {
+    if ((i & 0x3ff) === 0) check();
+    i++;
+  }
+  const ch = trimmed[i];
+  if (ch === "{" || ch === '"' || ch === "]") return true;
+  return /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)(?:\s*[,\]])/.test(
+    trimmed.slice(i, i + 64),
+  );
+}
+
 export function inspectDocument(text: string, check = assertScanBudget): DocumentScan {
   const result: DocumentScan = { status: "text", findings: [], scalars: [], numericTypeChanges: 0 };
   try {
     check();
     const trimmed = text.trimStart();
     if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return result;
+    if (!looksLikeJsonStart(trimmed, check)) return { ...result, status: "malformed" };
     if (text.length > STRUCTURED_MAX_CHARS) return { ...result, status: "incomplete" };
     try {
       JSON.parse(text);
@@ -180,7 +250,7 @@ export function structuredEdits(text: string): LocatedFinding[] {
 export function assignmentEdits(text: string, check = assertScanBudget): LocatedFinding[] {
   const findings: LocatedFinding[] = [];
   const re = new RegExp(
-    String.raw`^\s*([A-Za-z][A-Za-z0-9_]*)\s*[:=]\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|` +
+    String.raw`^\s*([A-Za-z][A-Za-z0-9_-]*)\s*[:=]\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|` +
       "[^'\\\\])*)'|([^\\s\"'`#;]+))\\s*(?:[#;].*)?$",
     "d",
   );
@@ -189,8 +259,8 @@ export function assignmentEdits(text: string, check = assertScanBudget): Located
     check();
     const nl = text.indexOf("\n", offset),
       end = nl < 0 ? text.length : nl;
-    if (end - offset > STRUCTURED_MAX_CHARS) {
-      const prefix = /^\s*([A-Za-z][A-Za-z0-9_]*)\s*[:=]/.exec(text.slice(offset, end));
+    if (end - offset > ASSIGNMENT_LINE_MAX_CHARS) {
+      const prefix = /^\s*([A-Za-z][A-Za-z0-9_-]*)\s*[:=]/.exec(text.slice(offset, end));
       check();
       if (
         prefix &&

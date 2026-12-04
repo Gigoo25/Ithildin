@@ -167,6 +167,15 @@ describe("protected bash", () => {
     expect(bash("git reflog expire --expire=now --all")).toBe("git");
     expect(bash("git update-ref -d refs/heads/topic")).toBe("git");
     expect(bash("git gc --prune=now")).toBe("git");
+    expect(bash("git --no-pager -C repo push --force origin main")).toBe("git");
+    expect(bash("git push -fu origin main")).toBe("git");
+    expect(bash("git push --force-if-includes origin main")).toBe("git");
+    expect(bash("git branch -Df topic")).toBe("git");
+    expect(bash("git update-ref -dz refs/heads/topic")).toBe("git");
+    expect(protectedChange("Write", { file_path: join(repo, ".mcp.json") }, home)).toBe("config");
+    expect(protectedChange("Write", { file_path: "~/.local/share/opencode/auth.json" }, home)).toBe(
+      "config",
+    );
   });
 
   it("blocks find, xargs and rsync deletions that reach a repo or config", () => {

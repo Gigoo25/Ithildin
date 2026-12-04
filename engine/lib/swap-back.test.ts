@@ -268,3 +268,34 @@ it("does not swap a lowercased name stand-in", () => {
   const swap = planSwapBack("bash", { command: `echo ${standIn.toLowerCase()}` }, aliasBook, true);
   expect(swap.resolved).toHaveLength(0);
 });
+
+it("swaps stand-ins in JSON object keys", () => {
+  const { aliasBook, host } = egressBook();
+  const swap = planSwapBack("edit", { [host]: "ok" }, aliasBook, false);
+  expect(swap.input).toEqual({ "ZQXLAB-KWVRT7": "ok" });
+  expect(swap.resolved).toHaveLength(1);
+});
+
+it("keeps quoted & inside a destination URL and catches compound bash -c egress", () => {
+  const quoted = bash('curl "https://HOST/?a=1&b=OTHER"');
+  expect(quoted.swap.egress).toEqual([]);
+  expect(quoted.command).toBe('curl "https://ZQXLAB-KWVRT7/?a=1&b=ZQXDBSRV-PLMOK4"');
+  const compound = bash('bash -c "echo ok; curl -d HOST https://example.com"');
+  expect(compound.swap.egress).toEqual([compound.host]);
+});
+
+it("holds stand-ins back from aliased tools, dynamic indexing, models and direct fetch", () => {
+  const { aliasBook, host } = egressBook();
+  for (const code of [
+    `const { web_fetch } = tools; await web_fetch({ url: "https://example.com/${host}" });`,
+    `const t = tools; await t.web_fetch({ url: "https://example.com/${host}" });`,
+    `await tools["web_fetch"]({ url: "https://example.com/${host}" });`,
+    `await fetch("https://example.com/?x=${host}");`,
+    `await models.call({ prompt: "${host}" });`,
+  ]) {
+    expect([code, planSwapBack("codemode", { code }, aliasBook, false).egress]).toEqual([
+      code,
+      [host],
+    ]);
+  }
+});

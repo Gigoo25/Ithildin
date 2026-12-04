@@ -158,8 +158,9 @@ export function saveReplay(): void {
   try {
     if (compact || fileChars + added > 2 * live + COMPACT_SLACK) {
       const lines = [...originals].map((entry) => `${JSON.stringify(entry)}\n`).join("");
-      writeFileSync(`${file}.tmp`, lines, { mode: 0o600 });
-      renameSync(`${file}.tmp`, file);
+      const tmp = `${file}.${process.pid}.tmp`;
+      writeFileSync(tmp, lines, { mode: 0o600 });
+      renameSync(tmp, file);
       fileChars = lines.length;
       compact = false;
     } else {

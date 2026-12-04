@@ -106,7 +106,10 @@ function protectedRoots(): { dirs: string[]; files: string[] } {
       if (target && target !== path.join(resolved, name)) dirs.add(path.dirname(target));
     }
   }
-  const override = setting("CONFIG");
+  const data = process.env.XDG_DATA_HOME || path.join(home, ".local", "share");
+  const overrides = ["CONFIG", "ROUTES", "GENERALIZE", "PROXY_KEY_FILE", "ALIAS_KEY_FILE"]
+    .map((key) => setting(key))
+    .filter((value): value is string => Boolean(value));
   for (const file of [
     path.join(home, ".pi", "agent", "models.json"),
     path.join(home, ".pi", "agent", "settings.json"),
@@ -114,13 +117,15 @@ function protectedRoots(): { dirs: string[]; files: string[] } {
     path.join(home, ".claude.json"),
     path.join(config, "opencode", "opencode.json"),
     path.join(config, "opencode", "opencode.jsonc"),
+    path.join(data, "opencode", "auth.json"),
+    path.join(home, ".local", "share", "opencode", "auth.json"),
     path.join(home, ".codex", "config.toml"),
     path.join(home, ".codex", "auth.json"),
     ...[".bashrc", ".bash_profile", ".profile", ".zshrc", ".zshenv", ".zprofile"].map((name) =>
       path.join(home, name),
     ),
     path.join(config, "fish", "config.fish"),
-    ...(override ? [override] : []),
+    ...overrides,
   ]) {
     files.add(file);
     const resolved = real(file);
@@ -155,7 +160,7 @@ function spellings(filePath: string, cwd: string): string[] {
   ];
 }
 
-const CLAUDE_SETTINGS = /(?:^|\/)\.claude\/settings(?:\.[\w-]+)?\.json$/;
+const CLAUDE_SETTINGS = /(?:^|\/)(?:\.claude\/settings(?:\.[\w-]+)?\.json|\.mcp\.json)$/;
 
 function protectedPath(
   filePath: string,
@@ -367,13 +372,14 @@ const GIT_READ_ONLY = new Set([
   "commit",
 ]);
 
+const GIT_VAL_OPT = /^-(?:C|c)$|^--(?:git-dir|work-tree|namespace|super-prefix|config-env)$/;
+
 // A git command's subcommand and what follows it, past global options.
 export function gitArgs(argv: string[]): string[] {
   const args = argv.slice(1);
-  while (args.length > 0 && /^-(?:C|c)$|^--(?:git-dir|work-tree)$/.test(args[0]!))
-    args.splice(0, 2);
-  while (args.length > 0 && args[0]!.startsWith("-")) args.shift();
-  return args;
+  let i = 0;
+  while (i < args.length && args[i]!.startsWith("-")) i += GIT_VAL_OPT.test(args[i]!) ? 2 : 1;
+  return args.slice(i);
 }
 
 // The command xargs runs, past its own options; echo when none is named.
@@ -425,25 +431,37 @@ function destroysHistory(argv: string[]): boolean {
   const [sub, ...rest] = gitArgs(argv);
   const has = (...flags: string[]) =>
     rest.some((arg) => flags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
+  const hasShort = (ch: string) => rest.some((arg) => /^-[a-zA-Z]+$/.test(arg) && arg.includes(ch));
   switch (sub) {
     case "reset":
       return has("--hard");
     case "clean":
-      return rest.some((arg) => arg === "--force" || /^-[a-zA-Z]*f/.test(arg));
+      return has("--force") || hasShort("f");
     case "push":
       return (
-        has("--force", "-f", "--force-with-lease", "--mirror", "--delete", "-d", "--prune") ||
+        has(
+          "--force",
+          "--force-with-lease",
+          "--force-if-includes",
+          "--mirror",
+          "--delete",
+          "--prune",
+        ) ||
+        hasShort("f") ||
+        hasShort("d") ||
         rest.some((arg) => /^[+:]/.test(arg))
       );
     case "branch":
-      return has("-D") || (has("-d", "--delete") && has("-f", "--force"));
+      return (
+        hasShort("D") || ((hasShort("d") || has("--delete")) && (hasShort("f") || has("--force")))
+      );
     case "filter-branch":
     case "filter-repo":
       return true;
     case "reflog":
       return rest[0] === "expire" || rest[0] === "delete";
     case "update-ref":
-      return has("-d");
+      return hasShort("d");
     case "stash":
       return rest[0] === "drop" || rest[0] === "clear";
     case "gc":

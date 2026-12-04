@@ -41,7 +41,14 @@ import {
 import { AliasBook, aliasKeyPath, isAliasValue, SESSION_KEY_SUFFIX } from "./lib/aliases.ts";
 import { assert } from "./lib/assert.ts";
 import { FIRST_NAMES } from "./lib/first-names.ts";
-import { NAME, sessionFile as sessionPath, setting } from "./lib/names.ts";
+import {
+  configFile,
+  configHome,
+  NAME,
+  sessionFile as sessionPath,
+  setting,
+  stateDir,
+} from "./lib/names.ts";
 import { planRedaction } from "./lib/redaction-spans.ts";
 import { redactCopies, redactEncoded } from "./lib/encoded.ts";
 import { recordActivity, reportActivity, type ActivityEvent } from "./lib/activity.ts";
@@ -109,6 +116,10 @@ export function scanCached(text: string): boolean {
 
 const SYNTHETIC_VALUES = new Map<string, string>();
 const SYNTHETIC_OUTPUTS = new Set<string>();
+// Real secret values replaced by syntheticValue/secretToken, so redactCopies
+// and spellsMasked catch encoded/spelled copies of secrets as well as PII.
+const SECRET_ORIGINALS = new Set<string>();
+let secretValuesMemo: readonly string[] | undefined;
 const SYNTHETIC_VALUES_MAX_BYTES = 8_000_000;
 let syntheticValuesMaxBytes = SYNTHETIC_VALUES_MAX_BYTES;
 let syntheticValuesBytes = 0;
@@ -139,7 +150,12 @@ function piecesBytes(pieces: string[]): number {
 }
 
 // Callers return the cached synthetic on a hit, so a value is never stored twice.
-function storeSynthetic(value: string, synthetic: string, pieces: string[] = []): void {
+function storeSynthetic(
+  value: string,
+  synthetic: string,
+  pieces: string[] = [],
+  secret = false,
+): void {
   assert(!SYNTHETIC_VALUES.has(value), "synthetic value stored once");
   const cost = (value.length + synthetic.length) * 2 + piecesBytes(pieces);
   if (cost > syntheticValuesMaxBytes) return;
@@ -148,6 +164,7 @@ function storeSynthetic(value: string, synthetic: string, pieces: string[] = [])
     if (oldest === undefined) break;
     const oldValue = SYNTHETIC_VALUES.get(oldest);
     SYNTHETIC_VALUES.delete(oldest);
+    if (SECRET_ORIGINALS.delete(oldest)) secretValuesMemo = undefined;
     if (oldValue !== undefined) SYNTHETIC_OUTPUTS.delete(oldValue);
     const oldPieces = PIECES_OF.get(oldest) ?? [];
     PIECES_OF.delete(oldest);
@@ -160,12 +177,23 @@ function storeSynthetic(value: string, synthetic: string, pieces: string[] = [])
   }
   SYNTHETIC_VALUES.set(value, synthetic);
   SYNTHETIC_OUTPUTS.add(synthetic);
+  if (secret) {
+    SECRET_ORIGINALS.add(value);
+    secretValuesMemo = undefined;
+  }
   if (pieces.length > 0) {
     PIECES_OF.set(value, pieces);
     for (const piece of pieces) SYNTHETIC_PIECES.set(piece, (SYNTHETIC_PIECES.get(piece) ?? 0) + 1);
   }
   syntheticValuesBytes += cost;
   assert(syntheticValuesBytes <= syntheticValuesMaxBytes, "synthetic values within their bound");
+}
+
+// Distinct real secret values masked this session, memoized by reference for
+// copyIndex in lib/encoded.ts. Used only locally; never sent anywhere.
+export function secretValues(): readonly string[] {
+  secretValuesMemo ??= [...SECRET_ORIGINALS];
+  return secretValuesMemo;
 }
 
 // PII placeholders are obviously fake (`__ITHILDIN_HOST_1__`), never
@@ -196,7 +224,7 @@ function syntheticToken(ruleId: string, value: string): string {
 // the same after a restart.
 function secretToken(value: string): string {
   const synthetic = `__ITHILDIN_SECRET_${aliases().secretTag(value)}__`;
-  storeSynthetic(value, synthetic);
+  storeSynthetic(value, synthetic, [], true);
   return synthetic;
 }
 
@@ -225,7 +253,7 @@ export function syntheticValue(value: string): string {
   // Punctuation-only credentials (or random short-value collisions) must not
   // pass through unchanged merely to preserve their shape.
   if (synthetic === value) return secretToken(value);
-  storeSynthetic(value, synthetic, piecesOf(chars, Array.from(synthetic)));
+  storeSynthetic(value, synthetic, piecesOf(chars, Array.from(synthetic)), true);
   return synthetic;
 }
 
@@ -321,15 +349,64 @@ function isProtocolEnum(value: unknown): boolean {
 }
 
 // Inside what a tool took or gave back (Anthropic tool_use input, Responses
-// call output and arguments) every key is the tool's, not the protocol's.
-// Tool definitions are the protocol's own schema.
+// call output and arguments, Gemini functionCall args and functionResponse
+// response) every key is the tool's, not the protocol's.
 const TOOL_PAYLOAD_KEYS = new Set(["input", "output", "arguments"]);
+const GEMINI_TOOL_KEYS = new Set(["args", "response"]);
 
 function inToolPayload(location: readonly (string | number)[]): boolean {
-  if (location[0] !== "messages" && location[0] !== "input") return false;
-  return location
-    .slice(1, -1)
-    .some((part) => typeof part === "string" && TOOL_PAYLOAD_KEYS.has(part));
+  if (location[0] === "messages" || location[0] === "input")
+    return location
+      .slice(1, -1)
+      .some((part) => typeof part === "string" && TOOL_PAYLOAD_KEYS.has(part));
+  if (location[0] === "contents")
+    return location
+      .slice(1, -1)
+      .some((part) => typeof part === "string" && GEMINI_TOOL_KEYS.has(part));
+  return false;
+}
+
+// Object keys inside tool outputs or nested inside tool arguments hold data
+// (maps keyed by email, hostname, or token), unlike protocol fields and
+// top-level tool parameter names.
+function shouldRedactKeys(
+  location: readonly (string | number)[],
+  providerPayload: boolean,
+): boolean {
+  if (!providerPayload) return false;
+  if (location[0] === "messages" || location[0] === "input") {
+    const idx = location.findIndex(
+      (part, i) => i > 0 && typeof part === "string" && TOOL_PAYLOAD_KEYS.has(part),
+    );
+    return idx >= 0 && (location[idx] === "output" || idx < location.length - 1);
+  }
+  if (location[0] === "contents") {
+    const idx = location.findIndex(
+      (part, i) => i > 0 && typeof part === "string" && GEMINI_TOOL_KEYS.has(part),
+    );
+    return idx >= 0 && (location[idx] === "response" || idx < location.length - 1);
+  }
+  return false;
+}
+
+function isOpaqueProviderField(
+  key: string,
+  parent: Record<string, unknown> | undefined,
+  location: readonly (string | number)[],
+  providerPayload: boolean,
+): boolean {
+  if (OPAQUE_PROVIDER_FIELDS[key] !== true || inToolPayload(location)) return false;
+  if (key === "encrypted_content" || key === "encryptedContent") {
+    const type = parent?.type;
+    if (
+      type === "reasoning" ||
+      type === "compaction" ||
+      (typeof type === "string" && type.startsWith("reasoning."))
+    )
+      return true;
+    return location.includes("reasoning_details") || (!providerPayload && location.length <= 2);
+  }
+  return !providerPayload || location[0] === "contents" || location[0] === "candidates";
 }
 
 function isProtocolControl(
@@ -358,6 +435,9 @@ export function clearCaches(): void {
   scanCacheBytes = 0;
   SYNTHETIC_VALUES.clear();
   SYNTHETIC_OUTPUTS.clear();
+  SECRET_ORIGINALS.clear();
+  secretValuesMemo = undefined;
+  combinedCopyMemo = undefined;
   SYNTHETIC_PIECES.clear();
   PIECES_OF.clear();
   syntheticValuesBytes = 0;
@@ -490,6 +570,24 @@ type PrePassed = {
   cookies: PassEdit[];
 };
 
+let combinedCopyMemo:
+  { pii: readonly string[]; secrets: readonly string[]; both: readonly string[] } | undefined;
+
+function copyValues(allowTags: Set<string>): readonly string[] {
+  const wantPii = !allowTags.has("pii");
+  const wantSecrets = !allowTags.has("secret");
+  if (!wantPii && !wantSecrets) return [];
+  const pii = wantPii ? aliases().values() : [];
+  const secrets = wantSecrets ? secretValues() : [];
+  if (!secrets.length) return pii;
+  if (!pii.length) return secrets;
+  if (combinedCopyMemo?.pii === pii && combinedCopyMemo.secrets === secrets)
+    return combinedCopyMemo.both;
+  const both = [...pii, ...secrets];
+  combinedCopyMemo = { pii, secrets, both };
+  return both;
+}
+
 // Encoded payloads, rot13 copies of masked values, then Cookie headers,
 // redacted ahead of the main scan.
 function redactPrePasses(text: string, allowTags: Set<string>): PrePassed {
@@ -507,7 +605,7 @@ function redactPrePasses(text: string, allowTags: Set<string>): PrePassed {
     );
     out.text = encoded.text;
     out.hits += encoded.hits;
-    const rotated = redactCopies(out.text, aliases().values(), (start, end, replacementLength) =>
+    const rotated = redactCopies(out.text, copyValues(allowTags), (start, end, replacementLength) =>
       out.rot13.push({ start, end, replacementLength }),
     );
     out.text = rotated.text;
@@ -738,10 +836,63 @@ export function redactText(
 // replace (it is set aside around each call, as redaction can nest).
 let withheldChars = 0;
 
+// Fullwidth ASCII (U+FF01..U+FF5E) and Mathematical Alphanumeric Symbols
+// (U+1D400..U+1D7FF) fold to plain ASCII under NFKC. A shadow scan catches
+// secrets disguised in those blocks and maps findings back to UTF-16 spans.
+const NFKC_TRICK = /[\uFF01-\uFF5E\u{1D400}-\u{1D7FF}]/u;
+
+function nfkcShadowScan(text: string): { findings: LocatedFinding[]; trips: Range[] } {
+  if (!NFKC_TRICK.test(text)) return { findings: [], trips: [] };
+  let norm = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let pos = 0;
+  for (const ch of text) {
+    const next = pos + ch.length;
+    const folded = ch.normalize("NFKC");
+    for (let i = 0; i < folded.length; i++) {
+      starts.push(pos);
+      ends.push(next);
+    }
+    norm += folded;
+    pos = next;
+  }
+  if (norm === text) return { findings: [], trips: [] };
+  const scanned = scanWindows(norm);
+  const project = (start: number, end: number): Range => ({
+    start: starts[start] ?? 0,
+    end: ends[Math.max(start, end - 1)] ?? text.length,
+  });
+  return {
+    findings: scanned.findings.map((finding) => {
+      const span = project(finding.start, finding.end);
+      return { ...finding, ...span, secretValue: text.slice(span.start, span.end) };
+    }),
+    trips: scanned.trips.map((trip) => project(trip.start, trip.end)),
+  };
+}
+
+function rememberSecrets(findings: ReadonlyArray<Omit<LocatedFinding, "start" | "end">>): void {
+  for (const finding of findings) {
+    if (
+      finding.category === "secret" &&
+      finding.secretValue.length <= 2048 &&
+      SECRET_ORIGINALS.size < 10_000 &&
+      !SECRET_ORIGINALS.has(finding.secretValue)
+    ) {
+      SECRET_ORIGINALS.add(finding.secretValue);
+      secretValuesMemo = undefined;
+    }
+  }
+}
+
 function redactWhole(source: string, allowTags: Set<string>): { text: string; hits: number } {
   const pre = redactPrePasses(source, allowTags);
   const text = pre.text;
-  const { findings: raw, trips } = cachedScan(text);
+  const { findings: baseRaw, trips: baseTrips } = cachedScan(text);
+  const shadow = nfkcShadowScan(text);
+  const raw = shadow.findings.length ? [...baseRaw, ...shadow.findings] : baseRaw;
+  const trips = shadow.trips.length ? [...baseTrips, ...shadow.trips] : baseTrips;
   const allowed = allowTags.has("all")
     ? []
     : [...raw, ...swappedFindings(text), ...respelledFindings(text, raw)].filter(
@@ -765,6 +916,7 @@ function redactWhole(source: string, allowTags: Set<string>): { text: string; hi
     .filter((finding) => !insideBoilerplate(finding))
     .filter((finding) => scanningUserText || !isPromptOnlyRule(finding.ruleId));
   const uniqueFindings = dedupeFindings(findings);
+  rememberSecrets(uniqueFindings);
   collectSpans(text, findings);
   const expandedTrips = mergeRanges(
     trips.map((trip) => ({
@@ -916,7 +1068,7 @@ export function redactValue(
   // contract with the provider, so a user-controlled `type`/`role`/`include`
   // key there must scan like any other field. Within the payload they pass
   // only where the protocol puts them (isProtocolControl).
-  if (key !== undefined && OPAQUE_PROVIDER_FIELDS[key] === true) {
+  if (key !== undefined && isOpaqueProviderField(key, parent, location, providerPayload)) {
     return { value, hits: 0 };
   }
   if (providerPayload && key !== undefined && isProtocolControl(key, value, parent, location)) {
@@ -999,8 +1151,15 @@ function redactChildren(
     });
     return { value: out, hits };
   }
+  const redactKeys = shouldRedactKeys(location, providerPayload);
   const out = Object.fromEntries(
     Object.entries(value).map(([childKey, item]) => {
+      let nextKey = childKey;
+      if (redactKeys) {
+        const keyResult = redactText(childKey, allowTags);
+        nextKey = keyResult.text;
+        hits += keyResult.hits;
+      }
       const result = redactValue(
         item,
         allowTags,
@@ -1010,7 +1169,7 @@ function redactChildren(
         providerPayload,
       );
       hits += result.hits;
-      return [childKey, result.value];
+      return [nextKey, result.value];
     }),
   );
   return { value: out, hits };
@@ -1186,45 +1345,103 @@ export function isSecretPath(filePath: string, cwd: string): boolean {
   return isSecretFile(filePath) || isSecretFile(canonicalPath(filePath, cwd));
 }
 
+const INVENTORY_ENV_KEYS = [
+  "CONFIG",
+  "GENERALIZE",
+  "ROUTES",
+  "ALIAS_KEY_FILE",
+  "PROXY_KEY_FILE",
+] as const;
+
+function withinDir(target: string, dir: string): boolean {
+  return target === dir || target.startsWith(`${dir}${path.sep}`);
+}
+
+function resolveEnvOverride(filePath: string): string | undefined {
+  const match = /^\$\{?ITHILDIN_([A-Z_]+)\}?$/.exec(filePath);
+  if (!match) return filePath;
+  const key = match[1]!;
+  return (INVENTORY_ENV_KEYS as readonly string[]).includes(key) ? setting(key) : filePath;
+}
+
 function isOwnInventory(filePath: string, cwd: string): boolean {
   if (!filePath) return false;
-  const override = setting("CONFIG");
-  if (/^\$(?:ITHILDIN_CONFIG|\{ITHILDIN_CONFIG\})$/.test(filePath)) {
-    if (!override) return false;
-    filePath = override;
-  }
-  const expanded = canonicalPath(filePath.split(/[?:]/)[0] ?? filePath, cwd);
+  const resolved = resolveEnvOverride(filePath);
+  if (!resolved) return false;
+  if (/(?:^|\/)pi-session-search$/.test(resolved)) return true;
+  const stripped = (resolved.split(/[?:]/)[0] ?? resolved).replace(/^@/, "");
+  const lexical = path.resolve(cwd, expandHomePrefix(stripped));
+  const expanded = canonicalPath(stripped, cwd);
+  const candidates = lexical === expanded ? [expanded] : [lexical, expanded];
   const home = process.env.HOME ?? "";
+  const protectedDirs = [path.join(configHome(), NAME), stateDir()];
+  if (home) {
+    protectedDirs.push(
+      path.join(home, ".pi", "agent", "sessions"),
+      path.join(home, ".codex", "sessions"),
+    );
+  }
+  const piDir = process.env.PI_CODING_AGENT_DIR;
+  if (piDir) protectedDirs.push(path.join(piDir, "sessions"));
+  const allDirs = [...protectedDirs, ...protectedDirs.map((dir) => canonicalPath(dir, cwd))];
+  if (candidates.some((p) => allDirs.some((dir) => withinDir(p, dir)))) return true;
+  const claudeDir = home ? path.join(home, ".claude", "projects") : "";
+  const claudeDirs = claudeDir ? [claudeDir, canonicalPath(claudeDir, cwd)] : [];
   if (
-    expanded.endsWith(`/.config/${NAME}/config.json`) ||
-    expanded === canonicalPath(path.join(home, ".config", NAME, "config.json"), cwd)
+    candidates.some(
+      (p) =>
+        p.endsWith(".jsonl") &&
+        (claudeDirs.some((dir) => withinDir(p, dir)) || p.includes("/.claude/projects/")),
+    )
   )
     return true;
-  // The generalize list: which topics you consider sensitive.
-  if (
-    expanded.endsWith(`/${NAME}/generalize.json`) ||
-    expanded === canonicalPath(GENERALIZE_PATH, cwd)
-  )
-    return true;
-  // The stand-in key: with it, stand-ins could be matched back to guesses.
-  if (
-    expanded.endsWith(`/${NAME}/alias-key`) ||
-    expanded.endsWith(`/${NAME}/proxy-alias-key`) ||
-    expanded.endsWith(SESSION_KEY_SUFFIX) ||
-    expanded === canonicalPath(aliasKeyPath(), cwd)
-  )
-    return true;
-  return !!override && expanded === canonicalPath(override, cwd);
+  const exact = new Set<string>([
+    canonicalPath(configFile("config.json"), cwd),
+    canonicalPath(configFile("routes.json"), cwd),
+    canonicalPath(GENERALIZE_PATH, cwd),
+    canonicalPath(aliasKeyPath(), cwd),
+  ]);
+  for (const key of INVENTORY_ENV_KEYS) {
+    const val = setting(key);
+    if (val) exact.add(canonicalPath(val, cwd));
+  }
+  return candidates.some(
+    (p) =>
+      exact.has(p) ||
+      p.includes(`/.config/${NAME}/`) ||
+      p.includes(`/.local/state/${NAME}/`) ||
+      p.includes("/.pi/agent/sessions") ||
+      p.includes("/.codex/sessions") ||
+      p.endsWith(`/${NAME}/generalize.json`) ||
+      p.endsWith(`/${NAME}/alias-key`) ||
+      p.endsWith(`/${NAME}/proxy-alias-key`) ||
+      p.endsWith(SESSION_KEY_SUFFIX),
+  );
 }
 
 function commandReadsOwnInventory(command: string, cwd: string): boolean {
   return commandPathCandidates(command, cwd).some((candidate) => isOwnInventory(candidate, cwd));
 }
 
-// Candidate path inputs across Pi's file-touching tools.
+// Candidate path inputs across file-touching tools (Claude, Pi, Codex, MCP).
+const PATH_KEYS = [
+  "path",
+  "file_path",
+  "filePath",
+  "file",
+  "notebook_path",
+  "target_file",
+  "target_path",
+  "filename",
+  "filepath",
+  "source",
+  "destination",
+  "dest",
+];
+
 export function candidatePaths(input: Record<string, unknown>): string[] {
   const out: string[] = [];
-  for (const key of ["path", "file_path", "filePath", "file", "notebook_path"]) {
+  for (const key of PATH_KEYS) {
     const value = input[key];
     if (typeof value === "string" && value) {
       out.push(value);
@@ -1418,8 +1635,9 @@ function saveSeen(file: string): void {
   if (!seenChanged) return;
   const saved = { generation: swapGeneration, seen: [...TEXT_SEEN] };
   try {
-    writeFileSync(`${seenFile(file)}.tmp`, JSON.stringify(saved), { mode: 0o600 });
-    renameSync(`${seenFile(file)}.tmp`, seenFile(file));
+    const tmp = `${seenFile(file)}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(saved), { mode: 0o600 });
+    renameSync(tmp, seenFile(file));
     seenChanged = false;
   } catch {
     // Lost, the next restart masks a recalled value everywhere: one cache

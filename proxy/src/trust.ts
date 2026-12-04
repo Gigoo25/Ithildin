@@ -33,7 +33,12 @@ const WEB_TOOLS = new Set([
   "websearch",
   "fetch",
 ]);
-const OUTSIDE_MCP = /^mcp__.*(?:fetch|brows|search|web|url|http|scrape|crawl|navigat|page)/i;
+const OUTSIDE_MCP = new RegExp(
+  "^mcp__.*(?:fetch|brows|search|web|url|http|scrape|crawl|navigat|page|" +
+    "get_issue|list_issue|get_pr|list_pr|pull_request|comment|thread|" +
+    "email|mail|message|ticket|slack|jira|linear|notion|confluence|discord|issue)",
+  "i",
+);
 
 const DOWNLOADERS = new Set([
   "curl",
@@ -48,13 +53,14 @@ const DOWNLOADERS = new Set([
   "elinks",
   "aria2c",
 ]);
-// gh subcommands that print what other people wrote.
+// gh / glab subcommands that print what other people wrote.
 const GH_READS = new Set(["issue", "pr", "api", "search", "release", "gist", "run", "repo"]);
+const GLAB_READS = new Set(["issue", "mr", "api", "release", "snippet", "ci", "repo"]);
 
 function readsOutsideArgv(argv: string[]): boolean {
   const [name = "", sub = ""] = argv;
   if (DOWNLOADERS.has(name)) return true;
-  return name === "gh" && GH_READS.has(sub);
+  return (name === "gh" && GH_READS.has(sub)) || (name === "glab" && GLAB_READS.has(sub));
 }
 
 // What a call is judged by: each command of a shell line on its own (its
@@ -104,36 +110,96 @@ const SENDERS = new Set([
   "telnet",
   "ftp",
   "lftp",
+  "dig",
+  "nslookup",
+  "host",
+  "sendmail",
+  "mail",
+  "mailx",
+  "msmtp",
+  "mutt",
+  "rclone",
+  "s3cmd",
+  "croc",
+  "wormhole",
 ]);
+const PUBLISHERS = new Set(["npm", "yarn", "pnpm", "cargo", "poetry", "uv", "gem"]);
+const INTERPRETERS = new Set(["python", "python3", "node", "bun", "deno", "ruby", "perl", "php"]);
+const INLINE_NET = new RegExp(
+  String.raw`\b(?:urllib|requests\.|httpx\.|http\.client|socket\.|aiohttp|fetch\s*\(|` +
+    String.raw`Net::HTTP|LWP::|HTTP::Tiny|curl_exec|fsockopen|` +
+    String.raw`file_get_contents\s*\(\s*["']https?:)`,
+);
+const DEV_NET = /\/dev\/(?:tcp|udp)\//;
 const CURL_SENDS = /^(?:-[a-zA-Z]*[dFT]|--data|--form|--upload-file|--json)/;
 const WGET_SENDS = /^--(?:post-(?:data|file)|body-(?:data|file)|method)/;
-const GH_SENDS = /^(?:create|comment|edit|upload|review|merge|-f|-F|--field|--raw-field|--input)$/;
+const GH_SENDS =
+  /^(?:create|comment|note|edit|upload|review|merge|-f|-F|--field|--raw-field|--input)$/;
 // An argument built at run time, which can carry a file's contents in a URL.
 const COMPUTED = /\$\(|`|\$\{?[A-Za-z_]/;
 
-// curl's -X/--request method, other than a read.
-function curlMethodSends(args: string[]): boolean {
+// -X / --request / --method HTTP verb other than a read.
+function methodFlagSends(args: string[], longFlag: string): boolean {
+  const eqPrefix = `${longFlag}=`;
   return args.some((arg, i) => {
-    const method = /^-X|^--request$/.test(arg)
-      ? arg.length > 2 && arg !== "--request"
-        ? arg.slice(2)
-        : args[i + 1]
-      : /^--request=/.test(arg)
-        ? arg.slice(10)
-        : undefined;
+    const method =
+      arg.startsWith("-X") || arg === longFlag
+        ? arg.length > 2 && arg !== longFlag
+          ? arg.slice(2)
+          : args[i + 1]
+        : arg.startsWith(eqPrefix)
+          ? arg.slice(eqPrefix.length)
+          : undefined;
     return method !== undefined && !/^(?:GET|HEAD)$/i.test(method);
   });
 }
 
-function sendsArgv(argv: string[]): boolean {
+function cloudUpload(name: string, args: string[]): boolean {
+  const [sub = "", action = ""] = args;
+  if (name === "aws") {
+    if (/^(?:sns|sqs|ses|sesv2)$/.test(sub)) return true;
+    return (
+      sub === "s3" && /^(?:cp|mv|sync)$/.test(action) && args.some((a) => a.startsWith("s3://"))
+    );
+  }
+  if (name === "gsutil")
+    return /^(?:cp|mv|rsync)$/.test(sub) && args.some((a) => a.startsWith("gs://"));
+  if (name === "gcloud")
+    return (
+      sub === "storage" &&
+      /^(?:cp|mv|rsync)$/.test(action) &&
+      args.some((a) => a.startsWith("gs://"))
+    );
+  if (name === "az")
+    return sub === "storage" && (args.includes("upload") || args.includes("upload-batch"));
+  return false;
+}
+
+function sendsArgv(argv: string[], isPrivate = false): boolean {
   const [name = "", ...args] = argv;
   if (SENDERS.has(name)) return true;
-  if (name === "git") return gitArgs(argv)[0] === "push";
+  if (name === "git") {
+    const sub = gitArgs(argv)[0];
+    return sub === "push" || sub === "send-email";
+  }
   if (name === "rsync") return args.some((arg) => /^[^-/][^/\s]*:/.test(arg));
-  if (name === "gh") return args.some((arg) => GH_SENDS.test(arg));
+  if (name === "gh" || name === "glab")
+    return args.some((arg) => GH_SENDS.test(arg)) || methodFlagSends(args, "--method");
+  if ((name === "docker" || name === "podman") && args[0] === "push") return true;
+  if (PUBLISHERS.has(name) && args[0] === "publish") return true;
+  if (name === "twine" && args[0] === "upload") return true;
+  if (cloudUpload(name, args)) return true;
+  if (
+    INTERPRETERS.has(name) &&
+    args.some((a) => /^-[a-zA-Z]*[cer]$/.test(a)) &&
+    INLINE_NET.test(args.join(" "))
+  )
+    return true;
   if (!DOWNLOADERS.has(name)) return false;
+  if (isPrivate) return true;
   if (args.some((arg) => COMPUTED.test(arg))) return true;
-  if (name === "curl") return curlMethodSends(args) || args.some((arg) => CURL_SENDS.test(arg));
+  if (name === "curl")
+    return methodFlagSends(args, "--request") || args.some((arg) => CURL_SENDS.test(arg));
   if (name === "wget") return args.some((arg) => WGET_SENDS.test(arg));
   // httpie and xh: a method other than GET, or request items (a=b, a:=b, @file).
   return args.some((arg) => /^(?:POST|PUT|PATCH|DELETE)$|^[\w.-]+:?=|^@/.test(arg));
@@ -144,12 +210,18 @@ const MCP_SENDS =
   /^mcp__.*(?:create|post|send|comment|upload|push|publish|reply|share|invite|email|tweet)/i;
 
 // Whether a tool call sends data off the machine, as far as its name or
-// command line shows.
-export function sendsOut(toolName: string, args: unknown): boolean {
+// command line shows. In private sessions (after a secret file was read or
+// copied), plain GET downloaders and web fetch tools count as sends too so
+// secret material cannot leave in a query string or URL path.
+export function sendsOut(toolName: string, args: unknown, isPrivate = false): boolean {
   const { sendTools, allowedSends } = guardPolicy();
+  const command = shellCommand(args);
+  if (command !== undefined && DEV_NET.test(command) && !selectsAny(allowedSends, toolName, args))
+    return true;
   return (
-    caught(toolName, args, sendsArgv, sendTools, allowedSends) ||
-    (MCP_SENDS.test(toolName) && !selectsAny(allowedSends, toolName, args))
+    caught(toolName, args, (argv) => sendsArgv(argv, isPrivate), sendTools, allowedSends) ||
+    ((MCP_SENDS.test(toolName) || (isPrivate && WEB_TOOLS.has(toolName))) &&
+      !selectsAny(allowedSends, toolName, args))
   );
 }
 
@@ -234,6 +306,47 @@ type Entry = {
 const sessions = new Map<string, Entry>();
 // Subagent call id → the labels its answer carries, judged once.
 const answers = new Map<string, Label>();
+let labelsDirty = false;
+
+export function exportSessionLabels(): Array<[string, Label]> {
+  const out: Array<[string, Label]> = [];
+  for (const [key, entry] of sessions) {
+    if (key && (entry.label.untrusted || entry.label.private)) out.push([key, entry.label]);
+  }
+  return out;
+}
+
+export function importSessionLabels(entries: unknown, now = Date.now()): void {
+  if (!Array.isArray(entries)) return;
+  for (const item of entries) {
+    if (!Array.isArray(item) || typeof item[0] !== "string" || !item[0]) continue;
+    const raw = item[1] as { untrusted?: unknown; private?: unknown } | undefined;
+    if (!raw || typeof raw !== "object") continue;
+    const prev = sessions.get(item[0]);
+    const label: Label = {
+      untrusted: Boolean(raw.untrusted) || Boolean(prev?.label.untrusted),
+      private: Boolean(raw.private) || Boolean(prev?.label.private),
+    };
+    if (!label.untrusted && !label.private) continue;
+    remember(
+      sessions,
+      item[0],
+      {
+        label,
+        seenAt: prev?.seenAt ?? now,
+        untrustedAt: label.untrusted ? (prev?.untrustedAt ?? now) : undefined,
+        privateAt: label.private ? (prev?.privateAt ?? now) : undefined,
+      },
+      SESSIONS_MAX,
+    );
+  }
+}
+
+export function consumeLabelsDirty(): boolean {
+  const dirty = labelsDirty;
+  labelsDirty = false;
+  return dirty;
+}
 
 function remember<V>(map: Map<string, V>, key: string, value: V, max: number): void {
   map.delete(key);
@@ -271,6 +384,11 @@ export function conversationLabel(seen: Seen, session?: string | null, now = Dat
   if (key) {
     label.untrusted ||= previous?.label.untrusted ?? false;
     label.private ||= previous?.label.private ?? false;
+    if (
+      label.untrusted !== Boolean(previous?.label.untrusted) ||
+      label.private !== Boolean(previous?.label.private)
+    )
+      labelsDirty = true;
   }
   // A named session is dated when it took a label on; "" at its latest.
   const at = (held: boolean, was?: number) => (held ? (key && was) || now : was);

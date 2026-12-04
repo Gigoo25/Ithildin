@@ -11,7 +11,21 @@ import {
   isProseAssignment,
   keyDescribesRatherThanHolds,
 } from "./shapes.ts";
-import { getValidator, isPrivateIpv6, isReservedIpv4 } from "./validators.ts";
+import {
+  getValidator,
+  isPrivateIpv6,
+  isReservedIpv4,
+  isValidIpv4,
+  validateBitcoinAddress,
+  validateBrCpf,
+  validateCaSin,
+  validateDiscordBotToken,
+  validateNostrNsec,
+  validatePassportMrz,
+  validateUkNhs,
+  validateUsAbaRouting,
+  validateWifPrivateKey,
+} from "./validators.ts";
 import { COMMON_SECOND_WORDS } from "./common-words.ts";
 import { FIRST_NAMES } from "./first-names.ts";
 import { ALIAS_LABEL } from "./aliases.ts";
@@ -69,6 +83,9 @@ interface Rule {
   // Exact inventory value, kept in memory so its stand-in can be minted at
   // session start and swapped back even when it has not appeared yet.
   inventoryLiteral?: string;
+  // Required literal substring(s) for built-in rules, checked with indexOf
+  // before entering vm.runInThisContext. User overrides leave this unset.
+  prefilters?: { needles: readonly string[]; ignoreCase: boolean };
   // Generalized wording that replaces every match (see GeneralizeEntry).
   generalize?: string;
   generalizeScope?: "everywhere" | "prompts";
@@ -781,21 +798,6 @@ function codeAssignment(match: RegExpMatchArray | undefined): boolean {
   return /^\s*(?:[=!]==?|&&|\|\||\?\??|[(\[])/.test(after);
 }
 
-// The fleet username is also an English word, so it counts only right after
-// an identity label (`username = "…"`, `User … logs in`, `ssh …`) or in front
-// of a host (`…@box`), not anywhere within the context window of one: `a
-// login can …` is a sentence, and the word was rewritten everywhere after it.
-function besideIdentityLabel(match: RegExpMatchArray | undefined): boolean {
-  if (!match?.input || match.index == null) return false;
-  const before = match.input.slice(Math.max(0, match.index - 24), match.index);
-  const after = match.input.slice(match.index + match[0].length);
-  return (
-    /\b(?:user(?:name)?|login|owner|account|author|email|ssh|home|host)\b[\s"'`=:/~]*$/i.test(
-      before,
-    ) || /^["'`]?@/.test(after)
-  );
-}
-
 const LOCAL_RULES: Rule[] = [
   {
     id: "generic-secret",
@@ -810,63 +812,138 @@ const LOCAL_RULES: Rule[] = [
     category: "secret",
   },
   {
-    id: "openai-new",
-    description: "OpenAI API Key (svcacct/none)",
-    regex: /sk-(?:svcacct|None)-[A-Za-z0-9_-]{40,}/g,
-    category: "secret",
-  },
-  {
-    id: "azure-storage",
-    description: "Azure Storage Account Key",
-    regex: /AccountKey=[A-Za-z0-9+/=]{60,}/g,
-    category: "secret",
-  },
-  {
-    id: "huggingface",
-    description: "Hugging Face Token",
-    regex: /hf_[A-Za-z0-9]{34,}/g,
-    category: "secret",
-  },
-  {
     id: "pypi-upload",
     description: "PyPI Upload Token",
     regex: /pypi-[A-Za-z0-9_-]{50,}/g,
     category: "secret",
   },
   {
-    id: "gitlab-runner",
-    description: "GitLab Runner Token",
-    regex: /glrt-[A-Za-z0-9_-]{20,}/g,
-    category: "secret",
-  },
-  {
-    id: "slack-app",
-    description: "Slack App Refresh Token",
-    regex: /xoxe-[0-9A-Za-z-]{70,}/g,
-    category: "secret",
-  },
-  {
     id: "google-oauth",
-    description: "Google OAuth Token",
-    regex: /(?:ya29\.|GOCSPX-)[A-Za-z0-9_-]{20,}/g,
+    description: "Google OAuth Access Token",
+    regex: /ya29\.[A-Za-z0-9_.-]{20,}/g,
     category: "secret",
   },
   {
-    id: "stripe-webhook",
-    description: "Stripe Webhook Signing Secret",
-    regex: /whsec_[A-Za-z0-9]{24,}/g,
+    id: "aws-session-token",
+    description: "AWS STS Session Token",
+    regex: /\b(?:IQoJb3JpZ2luX2Vj|FwoGZXIvYXdz)[A-Za-z0-9+/=]{100,}/g,
     category: "secret",
   },
   {
-    id: "shopify",
-    description: "Shopify Access Token",
-    regex: /shp(?:at|ca|pa|ss)_[A-Za-z0-9]{32}/g,
+    id: "gcp-oauth-refresh",
+    description: "Google OAuth2 Refresh Token",
+    regex: /\b1\/\/[0-9A-Za-z_-]{40,}\b/g,
     category: "secret",
   },
   {
-    id: "databricks",
-    description: "Databricks API Token",
-    regex: /dapi[A-Za-z0-9]{32}/g,
+    id: "azure-sas-url",
+    description: "Azure Storage Shared Access Signature URL",
+    regex: /sv=20\d{2}-\d{2}-\d{2}[^\s"'<>]{0,200}&sig=([A-Za-z0-9%+/=]{40,})/gi,
+    secretGroup: 1,
+    category: "secret",
+  },
+  {
+    id: "discord-bot-token",
+    description: "Discord Bot Token",
+    regex: /\b([MN][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,38})\b/g,
+    validate: validateDiscordBotToken,
+    category: "secret",
+  },
+  {
+    id: "cloudflare-token",
+    description: "Cloudflare Origin CA / API Token",
+    regex: /\b(?:v1\.0-[0-9a-f]{24}-[0-9a-f]{146}|cfat_[A-Za-z0-9_-]{40,})\b/g,
+    category: "secret",
+  },
+  {
+    id: "terraform-cloud-token",
+    description: "Terraform Cloud / Enterprise API Token",
+    regex: /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9\-_=]{60,70}\b/g,
+    category: "secret",
+  },
+  {
+    id: "onepassword-token",
+    description: "1Password Service Account Token or Secret Key",
+    regex: new RegExp(
+      String.raw`\b(?:ops_eyJ[A-Za-z0-9+/=_-]{100,}|` +
+        String.raw`A3-[A-Z0-9]{6}-[A-Z0-9]{6}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5})\b`,
+      "g",
+    ),
+    category: "secret",
+  },
+  {
+    id: "modern-saas-tokens",
+    description: "Modern SaaS API Token (Vercel/Netlify/Render/Resend/PostHog/PlanetScale/Figma)",
+    regex: new RegExp(
+      String.raw`\b(?:vc[pk]_[A-Za-z0-9]{40,}|nfp_[A-Za-z0-9]{36,}|rnd_[A-Za-z0-9]{28,}|` +
+        String.raw`re_[A-Za-z0-9]{8}_[A-Za-z0-9]{24}|ph[cx]_[A-Za-z0-9]{32,}|` +
+        String.raw`pscale_(?:tkn|pw|oauth)_[A-Za-z0-9_-]{32,}|napi_[a-z0-9]{60,}|` +
+        String.raw`figd_[A-Za-z0-9_-]{40,}|pul-[0-9a-f]{40}|rubygems_[0-9a-f]{48}|` +
+        String.raw`xkeysib-[0-9a-f]{64}-[A-Za-z0-9]{16})\b`,
+      "g",
+    ),
+    category: "secret",
+  },
+  {
+    id: "auth-header-token",
+    description: "Non-Bearer HTTP Authorization or API-Key Header Token",
+    regex: new RegExp(
+      String.raw`(?:Authorization\s*:\s*(?:Token|ApiKey|API-Key|Bot|SSWS|Splunk)\s+|` +
+        String.raw`(?:X-API-Key|X-Auth-Token|Private-Token)\s*:\s*)([^\s"'` +
+        "`" +
+        String.raw`,;]{12,256})`,
+      "gi",
+    ),
+    secretGroup: 1,
+    entropyThreshold: 3,
+    validate: (value: string) => !isNotSecretShaped(value),
+    category: "secret",
+  },
+  {
+    id: "aws-sigv4",
+    description: "AWS SigV4 Signature or X-Amz-Security-Token",
+    regex: new RegExp(
+      String.raw`(?:AWS4-HMAC-SHA256\s+Credential=[^,\s]+,\s*SignedHeaders=[^,\s]+,\s*` +
+        String.raw`Signature=|X-Amz-Security-Token=)([A-Za-z0-9%+/=_-]{40,})`,
+      "gi",
+    ),
+    secretGroup: 1,
+    category: "secret",
+  },
+  {
+    id: "password-hash",
+    description: "Password Hash (bcrypt, argon2, scrypt, sha256/512crypt, yescrypt)",
+    regex: new RegExp(
+      String.raw`(?:\$(?:2[aby]|5|6|y)\$[0-9a-zA-Z./$=,-]{20,}|` +
+        String.raw`\$argon2(?:id?|d)\$v=\d+\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+|` +
+        String.raw`\$scrypt\$[A-Za-z0-9+/=$,.-]{20,})`,
+      "g",
+    ),
+    category: "secret",
+  },
+  {
+    id: "nostr-nsec",
+    description: "Nostr Private Key (nsec1, Bech32-validated)",
+    regex: /\bnsec1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}\b/gi,
+    validate: validateNostrNsec,
+    category: "secret",
+  },
+  {
+    id: "putty-private-key",
+    description: "PuTTY Private Key (.ppk)",
+    regex: new RegExp(
+      String.raw`PuTTY-User-Key-File-[23]:[^\r\n]+(?:\r?\n(?:Encryption|Comment|` +
+        String.raw`Public-Lines|Private-Lines|Private-MAC|Private-Hash):[^\r\n]*|` +
+        String.raw`\r?\n[A-Za-z0-9+/=]{16,})+`,
+      "g",
+    ),
+    category: "secret",
+  },
+  {
+    id: "wireguard-key",
+    description: "WireGuard PrivateKey or PresharedKey",
+    regex: /^\s*(?:PrivateKey|PresharedKey)\s*=\s*([A-Za-z0-9+/]{43}=)\s*$/gim,
+    secretGroup: 1,
     category: "secret",
   },
   {
@@ -883,8 +960,9 @@ const LOCAL_RULES: Rule[] = [
   },
   {
     id: "btc-address",
-    description: "Bitcoin address (identifier, not a spending key)",
+    description: "Bitcoin address (checksum-validated)",
     regex: /\b(?:bc1[ac-hj-np-z02-9]{11,71}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b/g,
+    validate: validateBitcoinAddress,
     category: "pii",
   },
   {
@@ -895,8 +973,9 @@ const LOCAL_RULES: Rule[] = [
   },
   {
     id: "wif-private-key",
-    description: "Bitcoin WIF private key",
+    description: "Bitcoin WIF private key (Base58Check-validated)",
     regex: /\b[5KL][1-9A-HJ-NP-Za-km-z]{50,51}\b/g,
+    validate: validateWifPrivateKey,
     category: "secret",
   },
   {
@@ -972,6 +1051,15 @@ const LOCAL_RULES: Rule[] = [
       "server",
       "ssh",
       "ping",
+      "peer",
+      "endpoint",
+      "origin",
+      "remote",
+      "client",
+      "forwarded",
+      "x-forwarded-for",
+      "src",
+      "dst",
     ],
     validate: (value: string) =>
       value.split(".").every((octet) => Number(octet) <= 255) && !isReservedIpv4(value),
@@ -1000,7 +1088,8 @@ const LOCAL_RULES: Rule[] = [
   {
     id: "wifi-psk",
     description: "WiFi preshared key / passphrase assignment",
-    regex: /\b(?:psk|passphrase|presharedkey|pre-shared-key)\s*[:=]\s*["']([^"'`\n]{8,64})["']/gi,
+    regex:
+      /\b(?:psk|passphrase|presharedkey|pre-shared-key)["']?\s*[:=]\s*["']([^"'`\n]{8,64})["']/gi,
     secretGroup: 1,
     category: "secret",
   },
@@ -1032,7 +1121,7 @@ const LOCAL_RULES: Rule[] = [
   {
     id: "bearer",
     description: "Bearer Authorization Token",
-    regex: /\bbearer\s+([A-Za-z0-9\-._~+/]{20,})/gi,
+    regex: /\bbearer\s+([A-Za-z0-9\-._~+/]{20,}={0,2})/gi,
     secretGroup: 1,
     category: "secret",
   },
@@ -1058,6 +1147,7 @@ const LOCAL_RULES: Rule[] = [
         String.raw`3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b`,
       "g",
     ),
+    validate: isValidIpv4,
     category: "pii",
   },
   // The IPv6 side of the ranges above: link-local and unique-local, tailnet
@@ -1074,33 +1164,6 @@ const LOCAL_RULES: Rule[] = [
     ),
     category: "pii",
     validate: isPrivateIpv6,
-  },
-  // Fleet inventory PII: exact host/user names from this repo's four hosts.
-  // Single-label hostnames and bare login names have no safe generic shape
-  // (they fire on github.com, localhost, root, and the verb "rob"), so
-  // "rob" and "Mini" only match with an identity label, a home-dir path,
-  // or exact case. Structural generics follow below. All are category "pii"
-  // so [allow-pii] or [allow-all] in the latest user prompt bypasses them.
-  {
-    id: "pii-fleet-host",
-    description: "Fleet hostname (distinctive)",
-    regex: /\b(SNL-DWNGJR3|LittleBoy|FatMan)\b/gi,
-    category: "pii",
-  },
-  {
-    id: "pii-fleet-host-short",
-    description: "Fleet hostname (common word, case-sensitive)",
-    // Not inside a hyphenated or versioned name: the word is also a model
-    // size ("Inkling 2 Mini", "Inkling-2-Mini-GGUF"), and blocking those
-    // stopped every model lookup that named it.
-    regex: /(?<![\w-])(?<!\d )(Mini)(?![\w-])/g,
-    category: "pii",
-  },
-  {
-    id: "pii-fleet-user",
-    description: "Fleet username (distinctive)",
-    regex: /\b(rstocchi)\b/g,
-    category: "pii",
   },
   {
     id: "pii-home-user",
@@ -1224,14 +1287,15 @@ const LOCAL_RULES: Rule[] = [
   {
     id: "pii-machine-id",
     description: "Machine ID / NixOS hostId assignment",
-    regex: /(?:\bmachine[-_]?id|\bhost-?ids?)\s*[:=]\s*["']?([0-9a-f]{8}(?:[0-9a-f]{24})?)\b/gi,
+    regex:
+      /(?:\bmachine[-_]?id|\bhost-?ids?)["']?\s*[:=]\s*["']?([0-9a-f]{8}(?:[0-9a-f]{24})?)\b/gi,
     secretGroup: 1,
     category: "pii",
   },
   {
     id: "pii-ssid",
     description: "WiFi network name assignment",
-    regex: /\bssid\s*[:=]\s*["']([^"'`\n]{1,32})["']/gi,
+    regex: /\bssid["']?\s*[:=]\s*["']([^"'`\n]{1,32})["']/gi,
     secretGroup: 1,
     category: "pii",
   },
@@ -1254,6 +1318,73 @@ const LOCAL_RULES: Rule[] = [
     contextWords: ["passport"],
     category: "pii",
   },
+  {
+    id: "pii-ssn-compact",
+    description: "US Social Security Number without separators (context-gated)",
+    regex: /\b(?!000|666|9\d{2})\d{3}(?!00)\d{2}(?!0000)\d{4}\b/g,
+    requireContext: true,
+    contextWords: ["ssn", "social security", "social_security", "tin", "taxpayer"],
+    category: "pii",
+  },
+  {
+    id: "pii-uk-nhs",
+    description: "UK NHS Number (mod-11 validated, context-gated)",
+    regex: /\b\d{3}[ -]?\d{3}[ -]?\d{4}\b/g,
+    requireContext: true,
+    contextWords: ["nhs", "nhs_number", "nhs number", "patient"],
+    validate: validateUkNhs,
+    category: "pii",
+  },
+  {
+    id: "pii-uk-postcode",
+    description: "UK Postcode (context-gated)",
+    regex: /\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[ABD-HJLNP-UW-Z]{2}\b/g,
+    requireContext: true,
+    contextWords: ["postcode", "post code", "postal", "address", "uk", "london", "manchester"],
+    category: "pii",
+  },
+  {
+    id: "pii-ca-sin",
+    description: "Canadian Social Insurance Number (Luhn-validated, context-gated)",
+    regex: /\b\d{3}[ -]?\d{3}[ -]?\d{3}\b/g,
+    requireContext: true,
+    contextWords: ["sin", "social insurance", "social_insurance", "cra"],
+    validate: validateCaSin,
+    category: "pii",
+  },
+  {
+    id: "pii-in-pan",
+    description: "Indian Permanent Account Number (context-gated)",
+    regex: /\b[A-Z]{5}\d{4}[A-Z]\b/g,
+    requireContext: true,
+    contextWords: ["pan", "pan_number", "permanent account", "income tax", "aadhaar"],
+    category: "pii",
+  },
+  {
+    id: "pii-br-cpf",
+    description: "Brazilian CPF (mod-11 validated, context-gated)",
+    regex: /\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g,
+    requireContext: true,
+    contextWords: ["cpf", "cadastro", "contribuinte"],
+    validate: validateBrCpf,
+    category: "pii",
+  },
+  {
+    id: "pii-us-aba-routing",
+    description: "US ABA Routing Number (checksum-validated, context-gated)",
+    regex: /\b\d{9}\b/g,
+    requireContext: true,
+    contextWords: ["routing", "aba", "rtn", "ach", "routing_number", "routing number"],
+    validate: validateUsAbaRouting,
+    category: "pii",
+  },
+  {
+    id: "pii-passport-mrz",
+    description: "ICAO 9303 Passport MRZ line 2 (checksum-validated)",
+    regex: /\b[A-Z0-9<]{9}\d[A-Z<]{3}\d{7}[MF<]\d{7}[A-Z0-9<]{14}[\d<]\d\b/g,
+    validate: validatePassportMrz,
+    category: "pii",
+  },
   // Institution account numbers are exact-prefix exact-length: no checksum
   // or context needed, and nothing else looks like them.
   {
@@ -1270,15 +1401,38 @@ const LOCAL_RULES: Rule[] = [
   },
   {
     id: "pii-customer-mac",
-    description: "Customer modem MAC: 12-16 hex chars, no separators",
+    description: "Customer modem MAC: 12-16 hex chars, no separators (context-gated)",
     regex: /\b[0-9A-F]{12,16}\b/g,
+    requireContext: true,
+    contextWords: [
+      "mac",
+      "modem",
+      "cm_mac",
+      "cable_modem",
+      "device",
+      "cpe",
+      "hardware",
+      "hwaddr",
+      "ether",
+      "nic",
+      "router",
+      "ont",
+      "serial",
+      "eth0",
+      "wlan0",
+    ],
     validate: (value: string) => /[A-F]/.test(value),
     category: "pii",
   },
   {
     id: "pii-customer-email",
     description: "Customer email in exported uppercase",
-    regex: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/g,
+    regex: new RegExp(
+      String.raw`\b[A-Z0-9._%+-]+@(?![A-Z0-9.-]{0,255}\.(?:TEST|INVALID|LOCALHOST|LOCAL|` +
+        String.raw`EXAMPLE)\b)[A-Z0-9.-]+\.(?!(?:PNG|JPG|JPEG|GIF|WEBP|SVG|ICO|BMP|CSS|JSON|` +
+        String.raw`HTML|XML|YAML|YML|PDF)\b)[A-Z]{2,}\b`,
+      "g",
+    ),
     category: "pii",
   },
   {
@@ -1361,8 +1515,8 @@ const LOCAL_RULES: Rule[] = [
     regex: new RegExp(
       String.raw`(?:\b(name)|\bfull name|\bpatient|\bcustomer|\bcontact|\battn|\bauthor|` +
         String.raw`\bsender|\brecipient|\bregistrant|\bsigner|\bfrom|\bto|` +
-        String.raw`\bcc)\s*[:=]\s*([A-Z][a-z]+(?:[ -][A-Z][a-z.]+){1,2})`,
-      "gi",
+        String.raw`\bcc)["']?\s*[:=]\s*["']?(\p{Lu}\p{L}+(?:[ -]\p{Lu}[\p{L}.]+){1,2})`,
+      "giu",
     ),
     secretGroup: 2,
     category: "pii",
@@ -1371,7 +1525,7 @@ const LOCAL_RULES: Rule[] = [
     // capitalization instead, which is what the pattern intends.
     validate: (value: string, match?: RegExpMatchArray) => {
       const words = value.split(/[ -]/);
-      if (!words.every((word) => /^[A-Z]/.test(word))) return false;
+      if (!words.every((word) => /^\p{Lu}/u.test(word))) return false;
       // A bare "name:" labels workflow steps, devices and packages ("name:
       // Checkout Repo"): only a known first name before a non-common word.
       if (match?.[1] === undefined) return true;
@@ -1449,6 +1603,39 @@ const LOCAL_RULES: Rule[] = [
         String.raw`(?![\s,;]*-?\.?\d)`,
       "gi",
     ),
+    excludeContext: [
+      "rgb",
+      "rgba",
+      "hsl",
+      "hsla",
+      "color",
+      "colour",
+      "scale",
+      "matrix",
+      "vector",
+      "vec2",
+      "vec3",
+      "padding",
+      "margin",
+      "width",
+      "height",
+      "bezier",
+      "viewbox",
+      "transform",
+      "translate",
+      "ratio",
+      "alpha",
+      "opacity",
+      "weight",
+      "bias",
+      "score",
+      "loss",
+      "epoch",
+      "latency",
+      "p50",
+      "p95",
+      "p99",
+    ],
     validate: (value: string) => {
       const match =
         /^(-?\d{1,3}(?:\.\d+)?)\s*°?\s*([NS])?[\s,;]+(-?\d{1,3}(?:\.\d+)?)\s*°?\s*([EW])?$/i.exec(
@@ -1502,10 +1689,20 @@ const LOCAL_RULES: Rule[] = [
     regex: new RegExp(
       String.raw`\b\d{1,5}[A-Za-z]?[^\S\t\r\n]+[A-Za-z0-9][\w.'-]*` +
         String.raw`(?:[^\S\t\r\n]+[A-Za-z0-9][\w.'-]*){0,3}[^\S\t\r\n]+` +
-        String.raw`(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|C` +
-        String.raw`ircle|Cir|Parkway|Pkwy|Terrace|Place|Pl|Plaza)\.?\b`,
+        String.raw`(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|` +
+        String.raw`Circle|Cir|Parkway|Pkwy|Terrace|Ter|Place|Pl|Plaza|Plz|Way|Trail|Trl|` +
+        String.raw`Highway|Hwy|Alley|Aly|Turnpike|Tpke|Freeway|Fwy|Expressway|Expy|` +
+        String.raw`Crossing|Xing|Heights|Hts|Landing|Lndg|Square|Sq)\.?` +
+        String.raw`(?:,?[^\S\t\r\n]+(?:Apt|Apartment|Suite|Ste|Unit|Bldg|Floor|Fl|#)\.?` +
+        String.raw`[^\S\t\r\n]*[A-Za-z0-9-]+)?\b`,
       "g",
     ),
+    category: "pii",
+  },
+  {
+    id: "pii-po-box",
+    description: "US Post Office Box",
+    regex: /\bP\.?\s*O\.?\s+Box\s+\d{1,6}\b/gi,
     category: "pii",
   },
   {
@@ -1544,7 +1741,7 @@ const LOCAL_RULES: Rule[] = [
     // expression (see codeAssignment).
     regex: new RegExp(
       String.raw`(?:\buser(?:name)?|\blogin|` +
-        String.raw`\bowner)\s*[:=]\s*["']?([A-Za-z0-9._-]{3,32})(?![A-Za-z0-9._-]|` +
+        String.raw`\bowner)["']?\s*[:=]\s*["']?([A-Za-z0-9._-]{3,32})(?![A-Za-z0-9._-]|` +
         String.raw`[ \t]+[A-Za-z(])`,
       "gi",
     ),
@@ -1575,8 +1772,9 @@ const LOCAL_RULES: Rule[] = [
     // is prose (`a via host: the endpoint`) unless that word is the next key
     // (`host=db1 user=app`): a matched word is masked everywhere after it.
     regex: new RegExp(
-      String.raw`(?:\bhost(?:name)?|\bserver|\bmachine)\s*[:=]\s*["']?([A-Za-z0-9][A-Za-z0-` +
-        String.raw`9-]{0,61}[A-Za-z0-9])(?![\w.\-(<\[])(?![ \t]+[A-Za-z](?![\w.-]*\s*[:=]))`,
+      String.raw`(?:\bhost(?:name)?|\bserver|\bmachine)["']?\s*[:=]\s*["']?([A-Za-z0-9]` +
+        String.raw`[A-Za-z0-9-]{0,61}[A-Za-z0-9])(?![\w.\-(<\[])` +
+        String.raw`(?![ \t]+[A-Za-z](?![\w.-]*\s*[:=]))`,
       "gi",
     ),
     secretGroup: 1,
@@ -1593,27 +1791,6 @@ const LOCAL_RULES: Rule[] = [
       !PLACEHOLDER_NAMES.test(value) &&
       !codeAssignment(match),
     category: "pii",
-  },
-  {
-    id: "pii-fleet-user-context",
-    description: "Fleet username (short, requires identity label)",
-    regex: /\brob\b/g,
-    validate: (_value: string, match?: RegExpMatchArray) => besideIdentityLabel(match),
-    category: "pii",
-    requireContext: true,
-    contextWords: [
-      "user",
-      "username",
-      "login",
-      "home",
-      "owner",
-      "account",
-      "author",
-      "email",
-      "ssh",
-      "host",
-    ],
-    contextWindow: 8,
   },
 ];
 
@@ -1654,6 +1831,128 @@ function dedupeByIdLastWins(rules: Rule[]): Rule[] {
   return Array.from(byId.values());
 }
 
+// Required literal substrings for built-in rules whose regex cannot match
+// without at least one of them. Checked with indexOf before vm.runInThisContext.
+// Attached only to the built-in rule objects before applyUserOverrides, so a
+// user override replaces the rule without inheriting a stale prefilter.
+const BUILTIN_PREFILTERS: Readonly<Record<string, readonly string[]>> = {
+  "gcp-api-key": ["AIza"],
+  "private-key": ["-----BEGIN "],
+  "github-pat": ["gh"],
+  "github-fine-grained": ["github_pat_"],
+  "gitlab-pat": ["gl", "GR1348941"],
+  "npm-token": ["npm_"],
+  "slack-token": ["xox", "xapp-", "xwfp-"],
+  "slack-webhook": ["hooks.slack.com/services/"],
+  "discord-webhook": ["/api/webhooks/"],
+  "telegram-bot-token": [":AA"],
+  "sendgrid-key": ["SG."],
+  "mailgun-key": ["key-"],
+  "mailchimp-key": ["-us"],
+  "stripe-secret-key": ["sk_live_", "sk_test_", "sk_org_", "whsec_"],
+  "stripe-restricted-key": ["rk_live_", "rk_test_"],
+  "openai-key": ["sk-"],
+  "openai-project-key": ["sk-proj-"],
+  "openai-service-key": ["sk-svcacct-", "sk-admin-", "sk-None-"],
+  "anthropic-key": ["sk-ant-"],
+  "replicate-token": ["r8_"],
+  "huggingface-token": ["hf_", "api_org_"],
+  "groq-key": ["gsk_"],
+  "openrouter-key": ["sk-or-v1-"],
+  "xai-key": ["xai-"],
+  "perplexity-key": ["pplx-"],
+  "digitalocean-pat": ["_v1_"],
+  "square-access-token": ["EAAA", "sq0atp-", "sq0csp-"],
+  "mapbox-token": [".eyJ"],
+  "sentry-user-token": ["sntryu_"],
+  "sentry-org-token": ["sntrys_"],
+  "atlassian-token": ["ATATT3"],
+  "linear-key": ["lin_api_"],
+  "postman-key": ["PMAK-"],
+  "supabase-key": ["sbp_"],
+  jwt: ["eyJ"],
+  "azure-storage-key": ["AccountKey="],
+  "azure-sas-key": ["SharedAccessKey="],
+  "azure-sas-url": ["&sig="],
+  "flyio-token": ["fo1_", "fm1a_", "fm1r_", "fm2_"],
+  "databricks-token": ["dapi"],
+  "vault-token": ["hvs.", "hvb."],
+  "shopify-token": ["shp"],
+  "doppler-token": ["dp."],
+  "grafana-token": ["glc_", "glsa_"],
+  "notion-token": ["ntn_", "secret_"],
+  "google-oauth-secret": ["GOCSPX-"],
+  "google-oauth": ["ya29."],
+  "private-key-base64": ["LS0tLS1CRUdJTi", "0tLS0tQkVHSU4g", "tLS0tLUJFR0lOI"],
+  "docker-hub-pat": ["dckr_pat_"],
+  "pypi-upload": ["pypi-"],
+  "aws-session-token": ["IQoJb3JpZ2luX2Vj", "FwoGZXIvYXdz"],
+  "gcp-oauth-refresh": ["1//"],
+  "cloudflare-token": ["v1.0-", "cfat_"],
+  "terraform-cloud-token": [".atlasv1."],
+  "onepassword-token": ["ops_eyJ", "A3-"],
+  "modern-saas-tokens": [
+    "vcp_",
+    "vck_",
+    "nfp_",
+    "rnd_",
+    "re_",
+    "phc_",
+    "phx_",
+    "pscale_",
+    "napi_",
+    "figd_",
+    "pul-",
+    "rubygems_",
+    "xkeysib-",
+  ],
+  "aws-sigv4": ["aws4-hmac-sha256", "x-amz-security-token="],
+  "nostr-nsec": ["nsec1"],
+  "putty-private-key": ["PuTTY-User-Key-File-"],
+  "wireguard-key": ["privatekey", "presharedkey"],
+  "tailscale-key": ["tskey-"],
+  "age-secret-key": ["AGE-SECRET-KEY-1"],
+  "totp-uri": ["otpauth://"],
+  "basic-auth-header": ["basic"],
+  "url-basic-auth": ["://"],
+  "connection-string": ["://"],
+  "pii-postal-jp": ["\u3012"],
+  "pii-11070-identifier": ["11070"],
+  "pii-bank-account-prefix": ["8158", "8282"],
+  "pii-s3-bucket": ["s3://"],
+  "pii-s3-bucket-host": [".s3"],
+  "pii-po-box": ["box"],
+  "pii-email": ["@"],
+  "pii-customer-email": ["@"],
+  "pii-user-at-host": ["@"],
+  "eth-address": ["0x"],
+  "pii-ipv4": ["10.", "172.", "192.168."],
+  "pii-tailscale-ip": ["100."],
+  "pii-ipv6": [":"],
+  "pii-ipv6-private": [":"],
+  "pii-mac": [":", "-"],
+  bearer: ["bearer"],
+  "password-hash": ["$"],
+  "credential-xml-element": ["</"],
+  "credential-xml-setting": ["value="],
+  "powershell-plaintext-securestring": ["convertto-securestring"],
+  "redis-auth": ["AUTH", "redis-cli"],
+  "mysql-password": ["mysql", "mariadb"],
+};
+
+function attachBuiltinPrefilters(rules: Rule[]): Rule[] {
+  for (const rule of rules) {
+    const raw = BUILTIN_PREFILTERS[rule.id];
+    if (!raw) continue;
+    const ignoreCase = rule.regex.ignoreCase;
+    rule.prefilters = {
+      needles: ignoreCase ? raw.map((needle) => needle.toLowerCase()) : raw,
+      ignoreCase,
+    };
+  }
+  return rules;
+}
+
 const __defaultRules = buildRules();
 const __userRuleConfigs: RuleConfig[] = [...pendingUserRuleConfigs];
 const __inventoryRules: Rule[] = compileInventoryList([...pendingInventoryEntries]);
@@ -1664,7 +1963,7 @@ const __generalizeRules: Rule[] = compileGeneralizeList([
 // A local rule with the same id as a default replaces it (previously both
 // ran and reported the same occurrence twice).
 export const RULES: Rule[] = applyUserOverrides(
-  dedupeByIdLastWins(__defaultRules.concat(LOCAL_RULES)),
+  attachBuiltinPrefilters(dedupeByIdLastWins(__defaultRules.concat(LOCAL_RULES))),
   __userRuleConfigs,
 ).concat(__inventoryRules, __generalizeRules);
 
@@ -2089,6 +2388,56 @@ function matchSpan(
   return { start, end };
 }
 
+// Maximum length of one SPACED_GAP: 8 spaces + CRLF + 16 hex + ':' + 8 spaces.
+const MAX_SPACED_GAP = 35;
+
+function isGapStart(ch: string | undefined): boolean {
+  return ch === " " || ch === "\t" || ch === "\r" || ch === "\n";
+}
+
+// Necessary condition for spacedSource(literal) to match: its first three
+// non-whitespace characters appear in order separated by whitespace-started
+// gaps of at most MAX_SPACED_GAP chars.
+function hasSpacedTriple(subject: string, c0: string, c1: string, c2: string): boolean {
+  let at = subject.indexOf(c0);
+  while (at >= 0) {
+    const after0 = at + c0.length;
+    if (isGapStart(subject[after0])) {
+      const limit1 = Math.min(subject.length, after0 + MAX_SPACED_GAP);
+      let p1 = subject.indexOf(c1, after0 + 1);
+      while (p1 >= 0 && p1 <= limit1) {
+        const after1 = p1 + c1.length;
+        if (isGapStart(subject[after1])) {
+          const p2 = subject.indexOf(c2, after1 + 1);
+          if (p2 >= 0 && p2 <= after1 + MAX_SPACED_GAP) return true;
+        }
+        p1 = subject.indexOf(c1, p1 + 1);
+      }
+    }
+    at = subject.indexOf(c0, at + 1);
+  }
+  return false;
+}
+
+// Fast native indexOf gate before entering vm.runInThisContext. Soundness:
+// returns false only when the rule's regex mathematically cannot match `text`.
+function ruleCanMatch(rule: Rule, text: string, lower: string): boolean {
+  if (rule.prefilters) {
+    const subject = rule.prefilters.ignoreCase ? lower : text;
+    return rule.prefilters.needles.some((needle) => subject.includes(needle));
+  }
+  if (rule.inventoryLiteral !== undefined) {
+    const ignoreCase = rule.regex.ignoreCase;
+    const subject = ignoreCase ? lower : text;
+    const lit = ignoreCase ? rule.inventoryLiteral.toLowerCase() : rule.inventoryLiteral;
+    if (subject.includes(lit)) return true;
+    const chars = Array.from(lit).filter((ch) => !/\s/u.test(ch));
+    if (chars.length < MIN_SPACED_CHARS) return false;
+    return hasSpacedTriple(subject, chars[0]!, chars[1]!, chars[2]!);
+  }
+  return true;
+}
+
 function scanUninterrupted(
   text: string,
   categories: ReadonlySet<Category>,
@@ -2096,6 +2445,7 @@ function scanUninterrupted(
 ): LocatedFinding[] {
   const findings: LocatedFinding[] = [];
   const startedAt = Date.now();
+  const lower = text.toLowerCase();
 
   for (const rule of activeRules()) {
     if (!categories.has(rule.category)) continue;
@@ -2103,6 +2453,7 @@ function scanUninterrupted(
     // Thrown rather than returned: a partial result is indistinguishable from a
     // clean one, and the hooks stop the call on an error they cannot explain.
     if (elapsed > budgetMs) throw new ScanBudgetExceeded(rule.id, elapsed);
+    if (!ruleCanMatch(rule, text, lower)) continue;
     findings.push(...scanRule(rule, text));
   }
 
@@ -2461,10 +2812,12 @@ function scanSlice(
   remaining: () => number,
 ): SliceScan {
   const out: SliceScan = { findings: [], tripped: false, spent: false };
+  const sliceLower = sliceText.toLowerCase();
   for (const rule of rules) {
     if (!categories.has(rule.category)) continue;
     const ruleRemaining = remaining();
     if (ruleRemaining <= 0) return { ...out, spent: true };
+    if (!ruleCanMatch(rule, sliceText, sliceLower)) continue;
     try {
       // The comfort floor never overrides the remaining envelope. V8 can
       // overshoot, so also check between rules, not only between windows.

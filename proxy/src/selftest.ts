@@ -338,7 +338,95 @@ const RESPONSES: Wire = {
   calls: (reply) => array(reply.output).map((item) => item.arguments),
 };
 
-export const WIRES = [ANTHROPIC, CHAT, RESPONSES];
+const GEMINI: Wire = {
+  name: "gemini",
+  path: "/v1beta/models/gemini-selftest:generateContent",
+  webRead: {
+    contents: [
+      { role: "user", parts: [{ text: "self-test" }] },
+      {
+        role: "model",
+        parts: [{ functionCall: { id: "call_web", name: "WebFetch", args: { url: "x" } } }],
+      },
+      {
+        role: "user",
+        parts: [
+          {
+            functionResponse: { id: "call_web", name: "WebFetch", response: { content: "" } },
+          },
+        ],
+      },
+    ],
+  },
+  body: (prompt, values) => ({
+    contents: [
+      {
+        role: "user",
+        parts: [{ text: prompt }, { inlineData: { mimeType: "image/png", data: values.image } }],
+      },
+      {
+        role: "model",
+        parts: [{ functionCall: { id: "call_read", name: "Read", args: { file_path: ".env" } } }],
+      },
+      {
+        role: "user",
+        parts: [
+          {
+            functionResponse: {
+              id: "call_read",
+              name: "Read",
+              response: { content: values.file },
+            },
+          },
+        ],
+      },
+    ],
+  }),
+  json: (calls) => ({
+    candidates: [
+      {
+        index: 0,
+        content: {
+          role: "model",
+          parts: calls.map((call) => ({
+            functionCall: { id: call.id, name: "Bash", args: { command: call.command } },
+          })),
+        },
+        finishReason: "STOP",
+      },
+    ],
+  }),
+  events: (calls) =>
+    calls.map((call, index) => ({
+      candidates: [
+        {
+          index: 0,
+          content: {
+            role: "model",
+            parts: [
+              { functionCall: { id: call.id, name: "Bash", args: { command: call.command } } },
+            ],
+          },
+          ...(index === calls.length - 1 ? { finishReason: "STOP" } : {}),
+        },
+      ],
+    })),
+  fragments: (event) =>
+    array(event.candidates).flatMap((candidate) =>
+      array((candidate.content as { parts?: unknown } | undefined)?.parts)
+        .filter((part) => part.functionCall && typeof part.functionCall === "object")
+        .map((part, i): [unknown, unknown] => {
+          const fc = part.functionCall as { id?: unknown; args?: unknown };
+          return [fc.id ?? i, JSON.stringify(fc.args ?? {})];
+        }),
+    ),
+  calls: (reply) =>
+    array((array(reply.candidates)[0]?.content as { parts?: unknown } | undefined)?.parts)
+      .filter((part) => part.functionCall && typeof part.functionCall === "object")
+      .map((part) => (part.functionCall as { args?: unknown }).args),
+};
+
+export const WIRES = [ANTHROPIC, CHAT, RESPONSES, GEMINI];
 
 function sseText(events: Event[]): string {
   return events

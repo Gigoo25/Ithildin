@@ -106,12 +106,9 @@ class TextHold {
       this.held.lastIndexOf("\n"),
       this.held.lastIndexOf("\t"),
     );
-    const cut =
-      space >= 0
-        ? space + 1
-        : this.held.length > HOLD_LIMIT
-          ? this.held.length - Math.max(HOLD_TAIL, aliases().longestStandIn())
-          : 0;
+    let cut = space >= 0 ? aliases().holdPrefixStart(this.held, space + 1) : 0;
+    if (cut === 0 && this.held.length > HOLD_LIMIT)
+      cut = Math.max(0, this.held.length - Math.max(HOLD_TAIL, aliases().longestStandIn()));
     return this.release(cut);
   }
 

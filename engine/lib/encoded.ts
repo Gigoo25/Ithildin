@@ -4,6 +4,7 @@
 // holds a finding is withheld whole. `od -c` needs no decoding: its spaced
 // characters are matched by the inventory rules directly.
 
+import { gunzipSync } from "node:zlib";
 import { type Category, escapeRegExp, type LocatedFinding } from "./rules.ts";
 
 export interface EncodedBlock {
@@ -24,17 +25,70 @@ const MAX_BLOCK_CHARS = 3_000_000;
 // key, a hash, an image) are not text, and their decodings cannot carry a
 // value the rules would match.
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
+const UTF16LE = new TextDecoder("utf-16le", { fatal: true });
+const MAX_GUNZIP_BYTES = 262_144;
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function printable(text: string): string | undefined {
+  if (text.length < MIN_HEX_BYTES) return;
+  const control = text.match(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g)?.length ?? 0;
+  return control <= text.length * 0.05 ? text : undefined;
+}
 
 function asText(bytes: Buffer): string | undefined {
   if (bytes.length < MIN_HEX_BYTES) return;
-  let text: string;
   try {
-    text = UTF8.decode(bytes);
+    return printable(UTF8.decode(bytes));
   } catch {
     return;
   }
-  const control = text.match(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g)?.length ?? 0;
-  return control <= text.length * 0.05 ? text : undefined;
+}
+
+// PowerShell `-EncodedCommand` and Windows blobs encode ASCII as UTF-16LE
+// (every second byte is 0x00, which fails UTF-8 printable checks).
+function asUtf16LeText(bytes: Buffer): string | undefined {
+  if (bytes.length < MIN_HEX_BYTES * 2 || bytes.length % 2 !== 0) return;
+  let zeroHigh = 0;
+  for (let i = 1; i < bytes.length; i += 2) if (bytes[i] === 0) zeroHigh++;
+  if (zeroHigh * 2 < bytes.length / 2) return;
+  try {
+    return printable(UTF16LE.decode(bytes));
+  } catch {
+    return;
+  }
+}
+
+// Gzip-compressed payloads wrapped in base64 (`gzip | base64`). Bounded to
+// MAX_GUNZIP_BYTES so a zip bomb fails closed without exhausting memory.
+function asGzipText(bytes: Buffer): string | undefined {
+  if (bytes.length < 18 || bytes[0] !== 0x1f || bytes[1] !== 0x8b || bytes[2] !== 0x08) return;
+  try {
+    const inflated = gunzipSync(bytes, { maxOutputLength: MAX_GUNZIP_BYTES });
+    return asText(inflated) ?? asUtf16LeText(inflated);
+  } catch {
+    return;
+  }
+}
+
+function decodeBytes(bytes: Buffer): string | undefined {
+  return asText(bytes) ?? asUtf16LeText(bytes) ?? asGzipText(bytes);
+}
+
+function decodeBase32(raw: string): Buffer | undefined {
+  const clean = raw.replace(/=+$/, "");
+  if (clean.length < MIN_BASE64 || !/^[A-Z2-7]+$/.test(clean)) return;
+  const out: number[] = [];
+  let acc = 0;
+  let bits = 0;
+  for (const ch of clean) {
+    acc = (acc << 5) | BASE32.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((acc >>> bits) & 0xff);
+    }
+  }
+  return Buffer.from(out);
 }
 
 function swapPairs(bytes: Buffer): Buffer {
@@ -115,12 +169,12 @@ function runBlocks(text: string): EncodedBlock[] {
     const found: Array<{ count: number; text: string }> = [];
     const hex = lines.slice(0, hexCount).join("");
     if (hex.length % 2 === 0 && hex.length >= MIN_HEX_BYTES * 2) {
-      const decoded = asText(Buffer.from(hex, "hex"));
+      const decoded = decodeBytes(Buffer.from(hex, "hex"));
       if (decoded !== undefined) found.push({ count: hexCount, text: decoded });
     }
     const b64 = lines.slice(0, b64Count).join("");
     if (b64.replace(/=+$/, "").length >= MIN_BASE64) {
-      const decoded = asText(Buffer.from(b64.replace(/-/g, "+").replace(/_/g, "/"), "base64"));
+      const decoded = decodeBytes(Buffer.from(b64.replace(/-/g, "+").replace(/_/g, "/"), "base64"));
       if (decoded !== undefined) found.push({ count: b64Count, text: decoded });
     }
     if (!found.length) continue;
@@ -135,11 +189,53 @@ function runBlocks(text: string): EncodedBlock[] {
   return blocks;
 }
 
+// RFC 4648 base32 runs: require a digit 2-7 or `=` padding so ALLCAPS prose
+// words are skipped.
+const BASE32_RUN = /(?<![A-Za-z0-9])[A-Z2-7]{16,}={0,6}(?![A-Za-z0-9=])/g;
+
+function base32Blocks(text: string): EncodedBlock[] {
+  const blocks: EncodedBlock[] = [];
+  for (const match of text.matchAll(BASE32_RUN)) {
+    const raw = match[0];
+    if (raw.length > MAX_BLOCK_CHARS || !/[2-7=]/.test(raw)) continue;
+    const bytes = decodeBase32(raw);
+    const decoded = bytes ? decodeBytes(bytes) : undefined;
+    if (decoded !== undefined)
+      blocks.push({ start: match.index, end: match.index + raw.length, decoded: [decoded] });
+  }
+  return blocks;
+}
+
+// Contiguous URL percent-encoded spans (>= 2 `%XX` escapes). Bounded to the
+// escaped span so a `%20` in a URL path does not swallow unrelated query params.
+const PERCENT_SPAN = /(?:[A-Za-z0-9_.-]{0,16}%[0-9A-Fa-f]{2}){2,}[A-Za-z0-9_.-]{0,16}/g;
+
+function percentBlocks(text: string): EncodedBlock[] {
+  if (!text.includes("%")) return [];
+  const blocks: EncodedBlock[] = [];
+  for (const match of text.matchAll(PERCENT_SPAN)) {
+    const raw = match[0];
+    if (raw.length > MAX_BLOCK_CHARS) continue;
+    try {
+      const decoded = printable(decodeURIComponent(raw));
+      if (decoded !== undefined && decoded !== raw)
+        blocks.push({ start: match.index, end: match.index + raw.length, decoded: [decoded] });
+    } catch {
+      // Malformed UTF-8 sequence in percent-encoding: skip.
+    }
+  }
+  return blocks;
+}
+
 export function encodedBlocks(text: string): EncodedBlock[] {
-  if (text.length < MIN_BASE64) return [];
-  return [...dumpBlocks(text), ...runBlocks(text)].sort(
-    (a, b) => a.start - b.start || b.end - a.end,
-  );
+  if (text.length < MIN_HEX_BYTES) return [];
+  const blocks = [
+    ...percentBlocks(text),
+    ...(text.length >= MIN_BASE64
+      ? [...dumpBlocks(text), ...runBlocks(text), ...base32Blocks(text)]
+      : []),
+  ];
+  return blocks.sort((a, b) => a.start - b.start || b.end - a.end);
 }
 
 export function rot13(text: string): string {
@@ -267,19 +363,21 @@ function rotatedTargets(values: readonly string[]): Pick<CopyIndex, "rotated" | 
   return { rotated, oddRotated: new RegExp(source, "gu") };
 }
 
-// Built once per set of values. AliasBook.values() hands back the same array
-// until a value is added, so the check is one comparison per string.
-let copiesFor: CopyIndex | undefined;
+// Built once per set of values. AliasBook.values() and secretValues() hand back
+// the same array until a value is added, so the check is one WeakMap lookup.
+const copyCache = new WeakMap<readonly string[], CopyIndex>();
 function copyIndex(values: readonly string[]): CopyIndex {
-  if (copiesFor?.values === values) return copiesFor;
+  const cached = copyCache.get(values);
+  if (cached) return cached;
   const points = (value: string) => [...value].map((c) => c.codePointAt(0)!);
-  copiesFor = {
+  const built: CopyIndex = {
     values,
     bytes: indexUnits(values.map((value) => [...Buffer.from(value, "utf8")])),
     utf16: indexUnits(values.map(points).filter((p) => p.every((point) => point <= 0xffff))),
     ...rotatedTargets(values),
   };
-  return copiesFor;
+  copyCache.set(values, built);
+  return built;
 }
 
 type Copy = Range & { rot13?: true };

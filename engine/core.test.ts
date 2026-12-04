@@ -149,6 +149,41 @@ describe("blocksInventoryAccess", () => {
       process.env.ITHILDIN_CONFIG = config;
     }
   });
+
+  it("blocks Ithildin config/state dirs, session transcripts, and env overrides", () => {
+    const routes = process.env.ITHILDIN_ROUTES;
+    const piDir = process.env.PI_CODING_AGENT_DIR;
+    const customRoutes = path.join(dir, "custom-routes.json");
+    const customPi = path.join(dir, "pi-custom");
+    process.env.ITHILDIN_ROUTES = customRoutes;
+    process.env.PI_CODING_AGENT_DIR = customPi;
+    try {
+      for (const target of [
+        "~/.config/ithildin/routes.json",
+        "~/.local/state/ithildin/proxy-sessions.json",
+        "$ITHILDIN_ROUTES",
+        customRoutes,
+        "~/.pi/agent/sessions/s1.jsonl",
+        path.join(customPi, "sessions", "s2.jsonl"),
+        "pi-session-search",
+        "~/.codex/sessions/2026/s.jsonl",
+        "~/.claude/projects/proj/transcript.jsonl",
+      ]) {
+        expect([target, blocksInventoryAccess("read", "", [target], NONE, dir)]).toEqual([
+          target,
+          true,
+        ]);
+      }
+      expect(
+        blocksInventoryAccess("read", "", ["~/.claude/projects/proj/MEMORY.md"], NONE, dir),
+      ).toBe(false);
+    } finally {
+      if (routes === undefined) delete process.env.ITHILDIN_ROUTES;
+      else process.env.ITHILDIN_ROUTES = routes;
+      if (piDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = piDir;
+    }
+  });
 });
 
 describe("redactValue", () => {
@@ -184,11 +219,76 @@ describe("redactValue", () => {
   it("passes opaque ciphertext and binary through", () => {
     expect(redactValue(TOKEN, NONE, "encrypted_content")).toEqual({ value: TOKEN, hits: 0 });
     expect(redactValue(TOKEN, NONE, "thoughtSignature")).toEqual({ value: TOKEN, hits: 0 });
+    // Inside a tool payload, identically named fields are user/tool data and are scanned.
+    const toolIn = redactValue(
+      TOKEN,
+      NONE,
+      "encrypted_content",
+      undefined,
+      ["messages", 0, "content", 0, "input", "encrypted_content"],
+      true,
+    );
+    expect(toolIn.hits).toBe(1);
+    expect(toolIn.value).not.toBe(TOKEN);
+    const geminiOut = redactValue(
+      TOKEN,
+      NONE,
+      "thoughtSignature",
+      undefined,
+      ["contents", 0, "parts", 0, "functionResponse", "response", "thoughtSignature"],
+      true,
+    );
+    expect(geminiOut.hits).toBe(1);
     const bytes = new Uint8Array([1, 2, 3]);
     expect(redactValue(bytes, NONE).value).toBe(bytes);
     expect(redactValue(42, NONE)).toEqual({ value: 42, hits: 0 });
     const image = `data:image/png;base64,${TOKEN}`;
     expect(redactValue(image, NONE, "image_url")).toEqual({ value: image, hits: 0 });
+    // A text/plain data URI is not binary image data and must be scanned.
+    const textUri = `data:text/plain;base64,${Buffer.from(TOKEN).toString("base64")}`;
+    expect(redactValue(textUri, NONE, "url").hits).toBeGreaterThan(0);
+  });
+
+  it("redacts secrets in JSON object keys inside tool payloads, not protocol keys", () => {
+    const toolObj = redactValue(
+      { headers: { [TOKEN]: "ok" } },
+      NONE,
+      "input",
+      undefined,
+      ["messages", 0, "content", 0, "input"],
+      true,
+    );
+    expect(toolObj.hits).toBe(1);
+    expect(JSON.stringify(toolObj.value)).not.toContain(TOKEN);
+    const proto = redactValue({ [TOKEN]: "ok" }, NONE, undefined, undefined, [], true);
+    expect(proto.hits).toBe(0);
+  });
+
+  it("catches secrets disguised in fullwidth ASCII or mathematical alphanumerics", () => {
+    const toFullwidth = (s: string) =>
+      [...s].map((c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0)).join("");
+    const disguised = `token ${toFullwidth(TOKEN)} end`;
+    const out = redactText(disguised, NONE);
+    expect(out.hits).toBeGreaterThan(0);
+    expect(out.text).not.toContain(toFullwidth(TOKEN));
+    expect(out.text.startsWith("token ")).toBe(true);
+    expect(out.text.endsWith(" end")).toBe(true);
+    // Benign fullwidth punctuation with no secrets stays unchanged.
+    const benign = "hello\uff01 world";
+    expect(redactText(benign, NONE)).toEqual({ text: benign, hits: 0 });
+  });
+
+  it("withholds rot13 and hex-spelled copies of a redacted secret", () => {
+    clearCaches();
+    const secret = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3h2";
+    expect(redactText(`key=${secret}`, NONE).hits).toBeGreaterThan(0);
+    const hex = [...Buffer.from(secret)]
+      .map((b) => `\\x${b.toString(16).padStart(2, "0")}`)
+      .join("");
+    const spelled = redactText(`printf '${hex}'`, NONE);
+    expect(spelled.text).toContain("(an encoded copy of a masked value)");
+    expect(spelled.text).not.toContain(hex);
+    clearCaches();
   });
 
   it("keeps schema `required` names in tool definitions", () => {

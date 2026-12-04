@@ -32,6 +32,7 @@
 import { createCipheriv, createHmac, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { COMMON_SECOND_WORDS } from "./common-words.ts";
 import { FIRST_NAMES } from "./first-names.ts";
 import { setting, stateDir } from "./names.ts";
 
@@ -253,13 +254,14 @@ const RULE_LABELS: ReadonlyArray<[RegExp, string]> = [
   [/name/, "person"],
   [/ssid/, "ssid"],
   [/phone/, "phone"],
-  [/street|address/, "address"],
+  [/street|address|po-box/, "address"],
   [/geo/, "geo"],
-  [/postal/, "postal"],
+  [/postal|postcode/, "postal"],
   [/credit-card|card/, "card"],
-  [/bank|iban|account/, "account"],
+  [/bank|iban|account|routing/, "account"],
   [/machine-id/, "machine"],
   [/passport|ssn|nir|dni|rrn|brn|mynumber|codice|steuer|resident|11070|customer-id|-wo$/, "id"],
+  [/nhs|sin|pan|cpf|mrz/, "id"],
 ];
 
 export function aliasKind(ruleId: string): AliasKind {
@@ -642,7 +644,263 @@ const COMMON_WORDS = new Set([
   "work",
   "yaml",
   "zero",
+  ...(
+    "able acid acre aged aide akin ally also alto amid anew anti apex arch area args arid army " +
+    "arts atom atop attr aura auto avid away axis back bail bait bake bald bale ball balm band " +
+    "bane bang bank bare bark barn bars bask bass bath bead beak beam bean bear beat beck beef " +
+    "been beer beet bell belt bend bent best beta bias bike bile bill bind bird bite bled blew " +
+    "blob bloc blog blot blow blue blur boat bode boil bold bolt bomb bond bone bony boom boon " +
+    "boot bore born boss both bout bowl brad brag bran brat bred brew brim brow buck buff bulb " +
+    "bulk bull bump bunk buoy burn burp bury bush bust busy butt buzz byte cafe cage cake calf " +
+    "calm came camp cane cant cape card care carp cart cash cask cast cave cede cell cent cert " +
+    "chap chat chef chew chin chip chop chow cite city clad clam clan clap claw clay clip clod " +
+    "clog clot club clue coal coat coax coda coil coin cold colt coma comb come comp cone conf " +
+    "conn cons cook cool coop cope copy cord core cork corn corp cost coup cove crab cram crew " +
+    "crib crop crow crud crux cube cuff cull cult curb curd cure curl curt cusp cute dale dame " +
+    "damp dank dare dark darn dart dash dawn days daze dead deaf deal dean dear debt deck deed " +
+    "deem deep deer deft defy deli dell demo dent deny deps desk dial dice died diet diff dime " +
+    "dine ding dint dire dirt disc dish disk dive dock doer does dole doll dome doom door dope " +
+    "dorm dose dote dove down doze drab drag dram draw drew drip drop drug drum dual duck duct " +
+    "dude duel duet duke dull duly dumb dump dune dung dunk dupe dusk dust duty each earl earn " +
+    "ease east easy eats echo eddy edge edgy edit emit ends envy epic ergo etch euro even ever " +
+    "evil exam exec exit expo face fact fade fail fair fake fall fame fang fare farm fast fate " +
+    "fawn fear feat feed feel feet fell felt fend fern fest feud fiat fief fife fill film fine " +
+    "fire firm fish fist five fizz flag flak flap flat flaw flax flea fled flee flew flex flip " +
+    "flit floe flog flop flow flub flue flux foam foil fold folk fond font food fool foot ford " +
+    "fore fork fort foul four fowl fray free fret frog fuel full fume fund funk furl fury fuse " +
+    "fuss fuzz gage gain gait gala gale gall garb gash gasp gate gave gawk gaze gear geek gene " +
+    "gent germ gets gift gild gill gilt gird girl gist give glad glee glen glib glob glow glue " +
+    "glum glut gnat gnaw goad goal goat goes gold golf gone gong good goof goon gore gory gosh " +
+    "gout gown grab grad gram gran gray grep grew grey grid grim grin grip grit grok grow grub " +
+    "gulf gull gulp gunk guru gush gust guys gyro hack hail hair hale half hall halo halt hand " +
+    "hang hank hard hare hark harm harp hart hasp hate haul have hawk haze hazy heal heap hear " +
+    "heat heck heed heel heft heir held hell helm help hemp herb herd here hero hers hide high " +
+    "hike hill hilt hind hint hire hiss hive hoax hobo hock hold hole holy home hone honk hood " +
+    "hoof hook hoop hoot hope horn hose host hour howl huff huge hulk hull hump hung hunk hunt " +
+    "hurl hurt hush husk hymn hype hypo icon idea idle idly idol inch info init inky into iota " +
+    "iris iron isle itch jack jade jail jamb java jaws jazz jean jeep jeer jell jerk jest jibe " +
+    "jilt jinx jive jobs jock john joke jolt josh jowl judo juke jump june junk jury just jute " +
+    "kale kart keel keen keep kelp kept kern keys kick kids kill kiln kilo kilt king kink kiss " +
+    "kite kiwi knee knew knit knob knot know lace lack lacy lade lady lair lake lama lamb lame " +
+    "lamp land lane lank laps lard lark lash lass late lath laud lava lave lawn laws lays laze " +
+    "lazy lead leaf leak lean leap left legs lend lens lent less lest levy liar libs lice lick " +
+    "lids lied lien lies lieu life lift like lily limb lime limp ling lint lion lips lira lisp " +
+    "lite live loaf loam loan lobe loch loci lode loft logo logs loin loll lone look loom loon " +
+    "loot lope lord lore lose loss lost lots loud lout love lube luck luff luge lugs lull lump " +
+    "luna lung lure lurk lush lust lute luxe lynx lyre mace mach made mage maid mail maim make " +
+    "male mall malt mama mane many maps mare mark mars mart mash mask mass mast mate math mats " +
+    "maul maxi mayo maze mead meal mean meat meek meet mega meld melt memo mend menu meow mere " +
+    "mesa mesh mess meta mete mica mice midi mien mike mild mile milk mill mime mind mine mini " +
+    "mink mint mire mirk miso miss mist mite mitt moan moat mobs mock mods moil mold mole molt " +
+    "moms monk mono mood moon moor moot mope mops more morn mort moss most mote moth move mown " +
+    "much muck muff mugs mule mull murk muse mush musk muss must mute mutt myth nada nags nail " +
+    "nape naps narc nave navy near neat neck need neon nerd nest nets news newt next nice nick " +
+    "nigh nine nite noir noon nope norm nose nosy noun nova nude nuke numb nuts oaks oars oath " +
+    "oats obey obit oboe odds odor offs ogle ogre ohms oils oily oink okay okra omen omit once " +
+    "ones only onto onus onyx ooze opal opts opus oral orbs orca ores orgs ouch ours oust outs " +
+    "oval oven over ovum owed owes owls owns oxen pace pack pact pads paid pail pain pair pale " +
+    "pall palm pals pane pang pans pant papa para pare park pars pass past pate path pats paul " +
+    "pave pawn paws pays peak peal pear peas peat peck peek peel peep peer pegs pelt pend pens " +
+    "pent peon perk perm pert peso pest pets pews phew pick pied pier pies pigs pike pile pill " +
+    "pine ping pink pins pint pita pith pits pity plan plat play plea pled plod plop plot plow " +
+    "ploy plug plum plus pods poem poet poke poky pole poll polo pomp pond pone pong pony poof " +
+    "pool poor pope pops pore pork pose posh pots pour pout pram pray prep prey prig prim prod " +
+    "prof prom prop pros prow pubs puck puff pugs puke puma pump punk puns punt puny pupa pups " +
+    "pure purl purr puts putt pyre quad quay quid quip quit quiz race rack racy raft rage rags " +
+    "raid rail rain rake ramp rams rand rang rank rant rape raps rapt rare rash rasp rate rats " +
+    "rave rays raze real ream reap rear redo reds reed reef reek reel refs regs rein rely rend " +
+    "rent repo reps rest revs ribs rice rich rick ride rids rife riff rift rigs rile rill rime " +
+    "rims rind ring rink riot ripe rips rise risk rite road roam roan roar robe robs rock rode " +
+    "rods roil role roll romp rood roof rook room root rope ropy rose rosy rota rote rout rove " +
+    "rows rube rubs ruby ruck rude ruff rugs ruin rump rune rung runs runt ruse rush rusk rust " +
+    "ruth ruts sack safe saga sage sags said sail sake sale salt same sand sane sang sank sans " +
+    "saps sari sash sate save sawn saws says scab scam scan scar scat scow scud scum seal seam " +
+    "sear seas seat secs sect seed seek seem seen seep seer sees sell semi sent serf sets sewn " +
+    "sews shad shag sham shed shim shin ship shod shoe shoo shop shot shun shut sick sift sigh " +
+    "sign silk sill silo silt sine sing sink sins sire sirs site sits skew skid skim skin skip " +
+    "skis skit slab slag slam slap slat slaw slay sled slew slid slim slip slit slob slog slop " +
+    "slot slow slug slum slur smog smug snag snap snip snit snob snot snow snub snug soak soap " +
+    "soar sobs sock soda sofa soft soil sold sole solo soma song sons soon soot sore sort soul " +
+    "soup sour sous sown sows soya span spar spas spat spay spec sped spew spin spit spot spry " +
+    "spud spun spur stab stag star stat stay stem stew stir stop stow stub stud stun subs such " +
+    "suck suds sued suet suit sulk sump sums sung sunk suns surf swab swag swam swan swap swat " +
+    "sway swig swim swum sync tabs tabu tack taco tact tads tags tail tale talk tall tame tamp " +
+    "tang tank tans tape taps tare tarn taro tarp tars tart task taxi teak teal team tear teas " +
+    "tech teem teen tees tell temp tend tens tent term tern thaw thee them thew they thin thou " +
+    "thru thud thug thus tick tics tide tidy tied tier ties tiff tile till tilt tine ting tins " +
+    "tint tiny tips tire toad tods tofu toga togs toil toke told toll tomb tome tone tong tons " +
+    "tony took toot tope tops tore torn tort tory tosh toss tote tots tour tout town tows toys " +
+    "tram trap tray trek trim trio trip trod trot trow tsar tuba tube tubs tuck tuft tugs tuna " +
+    "tune tung turf turk turn tusk tutu twig twin twit twos typo tyro ugly ulna undo unto upon " +
+    "urge uric urns used user uses vain vale vamp vane vans vary vase vast vats veal veer veil " +
+    "vein veld vend vent verb vert very vest veto vets vial vibe vice vide vied view vile vine " +
+    "vino viol visa vise vita viva void vole volt vote vows wade wads waft wage wags waif wail " +
+    "wain wake wale walk wall wand wane want ward ware warm warn warp wars wart wary wash wasp " +
+    "watt wave wavy waxy ways weak weal wean wear webs weds weed week ween weep weir weld well " +
+    "welt wend went wept were west wets wham whee whet whey whig whim whip whir whit whiz whoa " +
+    "whom wick wide wife wigs wild wile will wilt wily wimp wind wine wing wink wins wipe wire " +
+    "wiry wise wish wisp wist wits wive woes woke wold wolf womb wonk wont wood woof wool wore " +
+    "worm worn wort wove wrap wren writ yack yams yang yank yaps yard yarn yawn yeah year yell " +
+    "yelp yeti yoga yogi yoke yolk yore your yowl yuck yule yurt zany zaps zeal zebu zest zinc " +
+    "zine zing zips zone zonk zoom " +
+    "add age ago aid aim air ale amp ant ape apt arc ark arm art ash ask ate awe axe ban bar " +
+    "bat bay bed bee beg bet bid bin bio bog boo bot bow bud bun bye cab cam cap cob cod cog " +
+    "col con cop cot cow cox coy cry cub cud cue cur dab dad dam den dew did die dig dim din " +
+    "dip dir div doc doe don dot dry dub due dug duo dye ear eat ebb eco eel egg ego elf elk " +
+    "elm emu env eon era erg err eve ewe eye fab fad fan far fat fax fed fee fen fib fig fin " +
+    "fir fit flu fly fob foe fog foo fop fox fry fur gab gag gal gap gas gel gem gen gig gin " +
+    "git gnu gob god goo gum gun gut guy gym hag ham hat hay hem hen hew hex hey hid hip hob " +
+    "hoe hog hop how hub hue hug huh hum hut ice icy ilk ill imp ink inn int ion ire irk ivy " +
+    "jab jag jam jar jaw jay jet jib jig jog jot joy jug jut keg ken kin kit lab lad lag lap " +
+    "law lax lay lea led lee leg len lib lid lie lip lit lob log lop lug lye mad mag mar mat " +
+    "maw max med men met mew mid mil min mob mod mom moo mop mow mud mug mum nab nag nap nay " +
+    "nil nip nit nob nod nog nor nub nun nut oaf oak oar oat ode oft ohm oil opt orb orc ore " +
+    "ova owe owl pad pal pan pap par pas pat paw pea peg pen pep per pew phi pic pie pig pin " +
+    "pip pit ply pod poi pop pot pow pro pry pub pug pun pup pus rad rag ram ran rap rat raw " +
+    "ray ref reg rem rep res rev rib rid rig rim rip rob rod roe rot row rub rue rug rum rut " +
+    "rye sac sag sal sap sat sax sea sec sew shy sin sip sir sis ski sky sly sob sod sol son " +
+    "sop sot sow soy spa spy src std str sty sub sud sue sum sup tab tad tam tan tap tar tat " +
+    "tau tea tee tic tie til tin tip toe tog tom ton too tot tow toy tmp tty tub tug tun tut " +
+    "ugh urn usr van vat vet vex vid vie vim vow wad wag wan wax wed wee wig wit woe wok won " +
+    "woo wow wry yak yam yap yaw yea yen yep yew yin yip yon yow yum yup zag zap zed zee zen " +
+    "zig zit zoo " +
+    "about above abuse actor acute admit adopt adult after again agent agree ahead alarm album " +
+    "alert alias align alike alive allow alone along alter among angle angry apart apple apply " +
+    "arena argue arise array aside asset async audio audit avoid awake award aware badge basic " +
+    "basis batch beach begin being below bench berry birth black blade blame blank blast blaze " +
+    "bleed blend bless blind blink block blood bloom blown board boast bonus boost booth bound " +
+    "brain brand brave bread break breed brick bride brief bring broad broke brook brown brush " +
+    "build built bunch burst buyer cabin cable cache camel canal candy cargo carry carve catch " +
+    "cause chain chair chalk champ chant chaos charm chart chase cheap cheat check cheek cheer " +
+    "chess chest chief child chill china choir chose chunk cider cigar cinch circa civic civil " +
+    "claim clamp clang clash clasp class clean clear clerk click cliff climb cling cloak clock " +
+    "clone close cloth cloud clown coach coast cocoa colon color comet comic comma condo const " +
+    "coral couch could count coupe court cover crack craft cramp crane crank crash crate crave " +
+    "crawl craze crazy creak cream creed creek creep crest crisp cross crowd crown crude cruel " +
+    "crush crust crypt cubic curry curse curve cycle daddy daily dairy daisy dance dated dealt " +
+    "death debit debug debut decay decor decoy defer deity delay delta delve demon denim dense " +
+    "depot depth derby deter detox deuce devil diary digit diner diode dirty disco ditch ditto " +
+    "diver dizzy dodge doing dolly donor donut doubt dough dowdy dozen draft drain drake drama " +
+    "drank drape drawl drawn dread dream dress dried drier drift drill drink drive droit droll " +
+    "drone drool droop dross drove drown drugs drunk dryer dryly ducal duchy ducky duddy duel " +
+    "dummy dumps dunks dusty dutch duvet dwarf dwell dwelt dying eager eagle early earth easel " +
+    "eaten eater ebony eclat edict edify eerie egret eight eject elate elbow elder elect elegy " +
+    "elfin elide elite elope elude email embed ember emcee empty enact endow enema enemy enjoy " +
+    "ennui ensue enter entry envoy epoch epoxy equal equip erase erect erode error erupt essay " +
+    "ester ether ethic ethos evade event every evict evoke exact exalt excel exert exile exist " +
+    "expel extol extra exult eying fable facet facto faint fairy faith faker false fancy fanny " +
+    "farce fatal fatty fault fauna favor feast fecal feign fella felon femme femur fence feral " +
+    "ferry fetal fetch fetid fetus fever fewer fiber fibre ficus field fiend fiery fifth fifty " +
+    "fight filer filet filly filmy filth final finch finer first fishy fixer fizzy fjord flack " +
+    "flail flair flake flaky flame flank flare flash flask fleck fleet flesh flick flier fling " +
+    "flint flirt float flock flood floor flora floss flour flout flown fluff fluid fluke flume " +
+    "flung flunk flush flute flyer foamy focal focus foggy foist folio folly foray force forge " +
+    "forgo forte forth forty forum found fount foxed foyer frail frame frank fraud freak freed " +
+    "freer fresh friar fried frill frisk fritz frock frond front frost froth frown froze fruit " +
+    "fudge fugue fully fungi funky funny furor furry fussy fuzzy gaffe gaily gamer gamma gamut " +
+    "gassy gaudy gauge gaunt gauze gavel gawky gayer gayly gazer gecko geeky geese genie genre " +
+    "ghost ghoul giant giddy gipsy girly girth given giver glade gland glare glass glaze gleam " +
+    "glean glide glint gloat globe gloom glory gloss glove glyph gnash gnome godly going golem " +
+    "golly gonad goner goody gooey goofy goose gorge gouge gourd grace grade graft grail grain " +
+    "grand grant grape graph grasp grass grate grave gravy graze great greed green greet grief " +
+    "grill grime grimy grind gripe groan groin groom grope gross group grout grove growl grown " +
+    "gruel gruff grunt guard guava guess guest guide guild guile guilt guise gulch gully gumbo " +
+    "gummy guppy gusto gusty gypsy habit hairy halve handy happy hardy harem harpy harry harsh " +
+    "haste hasty hatch hater haunt haute haven havoc hazel heady heard heart heath heave heavy " +
+    "hedge hefty heist helix hello hence heron hilly hinge hippo hippy hitch hoard hobby hoist " +
+    "holly homer honey honor horde horny horse hotel hotly hound house hovel hover howdy human " +
+    "humid humor humph humus hunch hunky hurry husky hussy hutch hydro hyena hymen hyper icily " +
+    "icing ideal idiom idiot idler idyll igloo ilium image imbue impel imply inane inbox incur " +
+    "index inept inert infer ingot inlay inlet inner input inter intro ionic irate irony islet " +
+    "issue itchy ivory jaunt jazzy jelly jerky jetty jewel jiffy joint joist joker jolly joust " +
+    "judge juice juicy jumbo jumpy junta junto juror kappa karma kayak kebab khaki kinky kiosk " +
+    "kitty knack knave knead kneed kneel knelt knife knock knoll known koala krill label labor " +
+    "laden ladle lager lance lanky lapel lapse large larva lasso latch later lathe latte laugh " +
+    "layer leach leafy leaky leant leapt learn lease leash least leave ledge leech leery lefty " +
+    "legal leggy lemon lemur leper level lever libel liege light liken lilac limbo limit linen " +
+    "liner lingo lipid lithe liver livid llama loamy loath lobby local locus lodge lofty logic " +
+    "login loopy loose lorry loser louse lousy lover lower lowly loyal lucid lucky lumen lumpy " +
+    "lunar lunch lunge lupus lurch lurid lusty lying lymph lynch lyric macaw macho macro madam " +
+    "madly mafia magic magma maize major maker mambo mamma mammy manga mange mango mangy mania " +
+    "manic manly manor maple march marry marsh mason masse match matey mauve maxim maybe mayor " +
+    "mealy meant meaty mecca medal media medic melee melon mercy merge merit merry metal meter " +
+    "metro micro midge midst might milky mimic mince miner minim minor minty minus mirth miser " +
+    "missy mocha modal model modem mogul moist molar moldy money month moody moose moral moron " +
+    "morph mossy motel motif motor motto moult mound mount mourn mouse mouth mover movie mower " +
+    "mucky mucus muddy mulch mummy munch mural murky mushy music musky musty myrrh nadir naive " +
+    "nanny nasal nasty natal naval navel needy neigh nerdy nerve never newer newly nicer niche " +
+    "niece night ninja ninny ninth noble nobly noise noisy nomad noose north nosey notch novel " +
+    "nudge nurse nutty nylon nymph oaken obese occur ocean octal octet odder oddly offal offer " +
+    "often olden older olive ombre omega onion onset opera opine opium optic orbit order organ " +
+    "other otter ought ounce outdo outer outgo ovary ovate overt ovine ovoid owing owner oxide " +
+    "ozone paddy pagan paint paler palsy panel panic pansy papal paper parer parka parry parse " +
+    "party pasta paste pasty patch patio patsy patty pause payee payer peace peach pearl pecan " +
+    "pedal penal pence penne penny perch peril perky pesky pesto petal petty phase phone phony " +
+    "photo piano picky piece piety piggy pilot pinch piney pinky pinto piper pique pitch pithy " +
+    "pivot pixel pixie pizza place plaid plain plait plane plank plant plate plaza plead pleat " +
+    "plied plier pluck plumb plume plump plunk plush poesy point poise poker polar polka polyp " +
+    "pooch poppy porch poser posit posse pouch pound pouty power prank prawn preen press price " +
+    "prick pride pried prime primo print prior prism privy prize probe prone prong proof prose " +
+    "proud prove prowl proxy prude prune psalm pubic pudgy puffy pulpy pulse punch pupal pupil " +
+    "puppy puree purer purge purse pushy putty pygmy quack quail quake qualm quark quart quash " +
+    "quasi queen queer quell query quest queue quick quiet quill quilt quirk quite quota quote " +
+    "quoth rabbi rabid racer radar radii radio rainy raise rajah rally ralph ramen ranch randy " +
+    "range rapid rarer raspy ratio ratty raven rayon razor reach react ready realm rearm rebar " +
+    "rebel rebus rebut recap recur recut reedy refer refit regal rehab reign relax relay relic " +
+    "remit renal renew repay repel reply rerun reset resin retch retro retry reuse revel revue " +
+    "rhino rhyme rider ridge rifle right rigid rigor rinse ripen riper risen riser risky rival " +
+    "river rivet roach roast robin robot rocky rodeo roger rogue roomy roost rotor rouge rough " +
+    "round rouse route rover rowdy rower royal ruddy ruder rugby ruler rumba rumor rupee rural " +
+    "rusty sadly safer saint salad sally salon salsa salty salve salvo sandy saner sappy sassy " +
+    "satin satyr sauce saucy sauna saute savor savoy savvy scald scale scalp scaly scamp scant " +
+    "scare scarf scary scene scent scion scoff scold scone scoop scope score scorn scour scout " +
+    "scowl scram scrap scree screw scrub scrum scuba sedan seedy segue seize semen sense sepia " +
+    "serif serum serve setup seven sever sewer shack shade shady shaft shake shaky shale shall " +
+    "shalt shame shank shape shard share shark sharp shave shawl shear sheen sheep sheer sheet " +
+    "sheik shelf shell shied shift shine shiny shire shirk shirt shoal shock shone shook shoot " +
+    "shore shorn short shout shove shown showy shrew shrub shrug shuck shunt shush shyly siege " +
+    "sieve sight sigma silky silly since sinew singe siren sissy sixth sixty skate skier skiff " +
+    "skill skimp skirt skulk skull skunk slack slain slang slant slash slate slave sleek sleep " +
+    "sleet slept slice slick slide slime slimy sling slink sloop slope slosh sloth slump slung " +
+    "slunk slurp slush slyly smack small smart smash smear smell smelt smile smirk smite smith " +
+    "smock smoke smoky smote snack snail snake snaky snare snarl sneak sneer snide sniff snipe " +
+    "snoop snore snort snout snowy snuck snuff soapy sober soggy solar solid solve sonar sonic " +
+    "sooth sooty sorry sound south sower space spade spank spare spark spasm spawn speak spear " +
+    "speck speed spell spelt spend spent sperm spice spicy spied spiel spike spiky spill spilt " +
+    "spine spiny spire spite splat split spoil spoke spoof spook spool spoon spore sport spout " +
+    "spray spree sprig spunk spurn spurt squad squat squib stack staff stage staid stain stair " +
+    "stake stale stalk stall stamp stand stank stare stark start stash state stave stead steak " +
+    "steal steam steed steel steep steer stein stern stick stiff still stilt sting stink stint " +
+    "stock stoic stoke stole stomp stone stony stood stool stoop store stork storm story stout " +
+    "stove strap straw stray strip strut stuck study stuff stump stung stunk stunt style suave " +
+    "sugar suing suite sulky sully sumac sunny super surer surge surly sushi swami swamp swarm " +
+    "swash swath swear sweat sweep sweet swell swept swift swill swine swing swirl swish swoon " +
+    "swoop sword swore sworn swung synod syrup tabby table taboo tacit tacky taffy taint taken " +
+    "taker tally talon tamer tango tangy taper tapir tardy tarot taste tasty tatty taunt tawny " +
+    "teach teary tease teddy teeth tempo tenet tenor tense tenth tepee tepid terra terse testy " +
+    "thank theft their theme there these theta thick thief thigh thing think third thong thorn " +
+    "those three threw throb throw thrum thumb thump thyme tiara tibia tidal tiger tight tilde " +
+    "timer timid tipsy titan tithe title toast today toddy token tonal tonga tonic tooth topaz " +
+    "topic torch torso torus total totem touch tough towel tower toxic toxin trace track tract " +
+    "trade trail train trait tramp trash trawl tread treat trend triad trial tribe trice trick " +
+    "tried tripe trite troll troop trope trout trove truce truck truer truly trump trunk truss " +
+    "trust truth tryst tubal tuber tulip tulle tumor tunic turbo tutor twang tweak tweed tweet " +
+    "twice twine twirl twist twixt tying udder ulcer ultra umbra uncle uncut under undid undue " +
+    "unfed unfit unify union unite unity unlit unmet unset untie until unwed unzip upper upset " +
+    "urban urine usage usher using usual usurp utile utter vague valet valid valor value valve " +
+    "vapid vapor vault vaunt vegan venom venue verge verse verso verve vicar video vigil vigor " +
+    "villa vinyl viola viper viral virus visit visor vista vital vivid vixen vocal vodka vogue " +
+    "voice voila vomit voter vouch vowel vying wacky wafer wager wagon waist waive waltz warty " +
+    "waste watch water waver waxen weary weave wedge weedy weigh weird welch welsh wench whack " +
+    "whale wharf wheat wheel whelp where which whiff while whine whiny whirl whisk white whole " +
+    "whoop whose widen wider widow width wield wight willy wimpy wince winch windy wiser wispy " +
+    "witch witty woken woman women woody wooer wooly woozy wordy world worry worse worst worth " +
+    "would wound woven wrack wrath wreak wreck wrest wring wrist write wrong wrote wrung wryly " +
+    "yacht yearn yeast yield young youth zebra zesty zonal"
+  ).split(" "),
 ]);
+const isCommonWord = (word: string): boolean =>
+  COMMON_WORDS.has(word) || ROLE_WORDS.has(word) || COMMON_SECOND_WORDS.has(word);
 const MAX_TRIES = 32;
 const MAX_COUNTERS = 200_000;
 
@@ -726,6 +984,10 @@ export class AliasBook {
   // Built on first use, dropped when a stand-in is minted.
   private mangledPattern: RegExp | null | undefined;
   private longest = 0;
+  // Proper space-delimited prefixes of minted multi-word stand-ins (and their
+  // recased forms), so streamed reply text holds back before a split boundary.
+  private readonly wordPrefixes = new Set<string>();
+  private maxWordPrefix = 0;
   private readonly key: Buffer;
 
   // No parameter property: Node's type stripping (the node checks) rejects it.
@@ -775,7 +1037,7 @@ export class AliasBook {
       .split(/[^a-z0-9]+/)
       .filter(Boolean);
     if (tokens.length === 0) return true;
-    if (tokens.length === 1 && COMMON_WORDS.has(tokens[0]!)) return true;
+    if (tokens.length === 1 && isCommonWord(tokens[0]!)) return true;
     if (!this.corpus) return false;
     this.corpusTokens ??= new Set(
       this.corpus()
@@ -1059,6 +1321,15 @@ export class AliasBook {
     return out;
   }
 
+  private addWordPrefixes(text: string): void {
+    let at = text.indexOf(" ");
+    while (at > 0) {
+      this.wordPrefixes.add(text.slice(0, at));
+      if (at > this.maxWordPrefix) this.maxWordPrefix = at;
+      at = text.indexOf(" ", at + 1);
+    }
+  }
+
   private record(standIn: string, value: string, ruleId: string): void {
     const known = this.reverse.get(standIn);
     if (known === undefined) {
@@ -1067,11 +1338,13 @@ export class AliasBook {
       this.mangledPattern = undefined;
       this.longest = Math.max(this.longest, standIn.length);
       this.words.add(standIn);
+      this.addWordPrefixes(standIn);
       if (/[-_.]/.test(standIn)) this.multiPart.add(standIn);
       for (const form of recasedForms(standIn)) {
         const known = this.recased.get(form);
         this.recased.set(form, known === undefined || known === standIn ? standIn : null);
         this.recasedWords.add(form);
+        this.addWordPrefixes(form);
       }
     } else if (known !== null && known.value.toLowerCase() !== value.toLowerCase()) {
       this.reverse.set(standIn, null);
@@ -1082,6 +1355,20 @@ export class AliasBook {
   // Length of the longest stand-in minted, so a stream holds back enough.
   longestStandIn(): number {
     return this.longest;
+  }
+
+  // If `text.slice(0, cut)` ends with `<known multi-word prefix> `, pull `cut`
+  // back to before the longest matching prefix so a stream never splits a
+  // multi-word stand-in ("Doris Ellen", addresses) across SSE deltas.
+  holdPrefixStart(text: string, cut: number): number {
+    if (this.wordPrefixes.size === 0 || cut <= 0 || text[cut - 1] !== " ") return cut;
+    const end = cut - 1;
+    const floor = Math.max(0, end - this.maxWordPrefix);
+    for (let start = floor; start < end; start++) {
+      if (start > 0 && WORD_CHAR.test(text[start - 1]!)) continue;
+      if (this.wordPrefixes.has(text.slice(start, end))) return start;
+    }
+    return cut;
   }
 
   // Real value behind a stand-in this process minted, undefined when unknown,
@@ -1263,8 +1550,9 @@ export class AliasBook {
       return standIn === undefined ? [id, attempt] : [id, attempt, standIn];
     });
     try {
-      writeFileSync(`${this.counterFile}.tmp`, JSON.stringify(entries), { mode: 0o600 });
-      renameSync(`${this.counterFile}.tmp`, this.counterFile);
+      const tmp = `${this.counterFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(entries), { mode: 0o600 });
+      renameSync(tmp, this.counterFile);
       this.countersDirty = false;
     } catch {
       // A lost file costs a stand-in that may move after a restart.
@@ -1281,6 +1569,9 @@ export class AliasBook {
     this.multiPart.clear();
     this.recased.clear();
     this.recasedWords.clear();
+    this.wordPrefixes.clear();
+    this.maxWordPrefix = 0;
+    this.longest = 0;
     this.mangledPattern = undefined;
   }
 }

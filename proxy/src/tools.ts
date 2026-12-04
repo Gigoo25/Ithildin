@@ -9,8 +9,17 @@
 import path from "node:path";
 import { candidatePaths } from "../engine/core.ts";
 
-// Codex: shell {command: argv}, exec_command {cmd}.
-export const BASH_TOOLS = new Set(["bash", "Bash", "shell", "exec_command"]);
+// Codex: shell {command: argv}, exec_command {cmd}; IDE/MCP shell aliases.
+export const BASH_TOOLS = new Set([
+  "bash",
+  "Bash",
+  "shell",
+  "exec_command",
+  "run_command",
+  "run_shell_command",
+  "terminal",
+  "execute_command",
+]);
 // Codex: apply_patch, freeform (a custom tool) or {input: patch}.
 export const WRITE_TOOLS = new Set([
   "write",
@@ -20,6 +29,11 @@ export const WRITE_TOOLS = new Set([
   "MultiEdit",
   "NotebookEdit",
   "apply_patch",
+  "write_file",
+  "edit_file",
+  "create_file",
+  "replace_file_content",
+  "multi_replace_file_content",
 ]);
 export const LOCAL_TOOLS = new Set([
   ...WRITE_TOOLS,
@@ -32,6 +46,11 @@ export const LOCAL_TOOLS = new Set([
   "Glob",
   "Grep",
   "LS",
+  "read_file",
+  "view_file",
+  "list_dir",
+  "find_by_name",
+  "grep_search",
 ]);
 
 // An MCP server's tool. Claude Code and Codex qualify the name as
@@ -89,7 +108,18 @@ export function patchPaths(patch: string): string[] {
 }
 
 // Keys only a file write or edit carries.
-export const WRITE_KEYS = ["content", "new_string", "old_string", "edits", "new_source", "patch"];
+export const WRITE_KEYS = [
+  "content",
+  "new_string",
+  "old_string",
+  "edits",
+  "new_source",
+  "patch",
+  "replacement",
+  "Replacement",
+  "Content",
+  "CodeContent",
+];
 
 // The files a call writes, or undefined when it is not a write. A freeform
 // call's arguments are its raw input (an apply_patch envelope).

@@ -148,15 +148,15 @@ export function geminiView(body: Fields): Fields {
 // returns undefined to leave it as it was. Unchanged turns stay as they were.
 export function mapGeminiResults(
   contents: unknown[],
-  map: (id: string | undefined, content: unknown) => unknown,
+  map: (id: string | undefined, content: unknown, index: number) => unknown,
 ): unknown[] {
   const ids = geminiCallIds(contents);
-  return contents.map((turn) => {
+  return contents.map((turn, index) => {
     let changed = false;
     const parts = partsOf(turn).map((part) => {
       const result = record(record(part)?.functionResponse);
       if (!result) return part;
-      const out = map(ids.get(result), resultContent(result.response));
+      const out = map(ids.get(result), resultContent(result.response), index);
       if (out === undefined) return part;
       changed = true;
       return {

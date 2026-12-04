@@ -30,6 +30,7 @@ import {
   loadSwapped,
   saveLearned,
   saveSwapped,
+  secretValues,
   redactValue,
   rememberSwapped,
   setAliasBook,
@@ -42,6 +43,7 @@ import {
   aliasSpans,
   loadAliasKey,
   registerAliasLabels,
+  type Resolved,
 } from "../engine/lib/aliases.ts";
 import { REPLY_TEXT, reportActivity } from "../engine/lib/activity.ts";
 import { assert } from "../engine/lib/assert.ts";
@@ -75,8 +77,11 @@ import { holdsInputNote, NOTE_AS_INPUT } from "./input-note.ts";
 import { allowHint, protectedBlocked, protectedFinding, shellWrites } from "./protect.ts";
 import { SPELLED_BLOCKED, spellsMasked, UNMASK_BLOCKED, unmasksText } from "./unmask.ts";
 import {
+  consumeLabelsDirty,
   conversationLabel,
   copiesData,
+  exportSessionLabels,
+  importSessionLabels,
   type Label,
   PRIVATE_SEND,
   readsOutside,
@@ -142,7 +147,7 @@ export function saveDecisive(): void {
   saveReplay();
   aliases().saveCounters();
   saveLearned();
-  if (sessionsChanged && scanCacheBase) {
+  if ((sessionsChanged || consumeLabelsDirty()) && scanCacheBase) {
     saveSessions(`${scanCacheBase}-sessions.json`);
     sessionsChanged = false;
   }
@@ -159,10 +164,12 @@ function saveSessions(file: string): void {
     tags: [...sessionTags].map(([session, tags]) => [session, [...tags]]),
     shapes: [...sessionShapes],
     images: [...sessionImages],
+    labels: exportSessionLabels(),
   };
   try {
-    writeFileSync(`${file}.tmp`, JSON.stringify(state), { mode: 0o600 });
-    renameSync(`${file}.tmp`, file);
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
+    renameSync(tmp, file);
   } catch {
     // Not kept costs one cache write per affected conversation after a restart.
   }
@@ -189,6 +196,7 @@ function loadSessions(file: string): void {
     if (typeof on === "boolean") rememberShape(session, on);
   for (const [session, on] of pairs("images"))
     if (typeof on === "boolean") rememberImages(session, on);
+  importSessionLabels(state.labels);
 }
 
 // This machine's identity, as runtime inventory. The proxy serves every
@@ -233,8 +241,9 @@ let identityFile: string | undefined;
 function saveIdentity(): void {
   if (!identityFile) return;
   try {
-    writeFileSync(`${identityFile}.tmp`, JSON.stringify(identityEntries()), { mode: 0o600 });
-    renameSync(`${identityFile}.tmp`, identityFile);
+    const tmp = `${identityFile}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(identityEntries()), { mode: 0o600 });
+    renameSync(tmp, identityFile);
   } catch {
     // Not kept: one not collected after a restart rewrites the conversations naming it.
   }
@@ -1788,35 +1797,35 @@ function mapToolResults(
   format: Format,
   list: unknown[],
   counter: { hits: number },
-  result: (id: unknown, content: unknown) => unknown,
+  result: (id: unknown, content: unknown, index: number) => unknown,
 ): unknown[] {
   if (format === "gemini")
-    return mapGeminiResults(list, (id, content) => {
+    return mapGeminiResults(list, (id, content, index) => {
       const before = counter.hits;
-      const out = result(id, content);
+      const out = result(id, content, index);
       return counter.hits > before ? out : undefined;
     });
-  return list.map((item) => {
+  return list.map((item, index) => {
     if (!item || typeof item !== "object") return item;
     const record = item as Record<string, unknown>;
     const before = counter.hits;
     if (format === "anthropic" && Array.isArray(record.content)) {
       const content = (record.content as Array<Record<string, unknown>>).map((block) =>
         block?.type === "tool_result"
-          ? { ...block, content: result(block.tool_use_id, block.content) }
+          ? { ...block, content: result(block.tool_use_id, block.content, index) }
           : block,
       );
       return counter.hits > before ? { ...record, content } : item;
     }
     if (format === "chat" && record.role === "tool") {
-      const content = result(record.tool_call_id, record.content);
+      const content = result(record.tool_call_id, record.content, index);
       return counter.hits > before ? { ...record, content } : item;
     }
     if (
       format === "responses" &&
       (record.type === "function_call_output" || record.type === "custom_tool_call_output")
     ) {
-      const output = result(record.call_id, record.output);
+      const output = result(record.call_id, record.output, index);
       return counter.hits > before ? { ...record, output } : item;
     }
     return item;
@@ -1840,13 +1849,14 @@ function withholdSecretReads(
   const secret = secretCalls(read.format, calls, tags, cwd, turns);
   const counter = { hits: 0, files: 0 };
   // A result is withheld whole, or has its secret-file search lines withheld.
-  const result = (id: unknown, content: unknown): unknown => {
+  const result = (id: unknown, content: unknown, index: number): unknown => {
     const notice = secret.get(String(id));
     if (notice) {
       counter.hits++;
       counter.files++;
       return notice;
     }
+    if (secretReadAllowed(turns?.[index] ?? tags)) return content;
     const lines = withholdSecretLines(content, listed);
     counter.hits += lines.hits;
     return lines.content;
@@ -1911,13 +1921,43 @@ function withholdLines(text: string, secret: SecretListing): { text: string; hit
   return out;
 }
 
+const DIFF_GIT = /^diff --git a\/(\S+) b\/(\S+)/;
+const DIFF_HDR = /^(---|\+\+\+) (?:[ab]\/)?(\S+)/;
+const DIFF_META = new RegExp(
+  String.raw`^(?:index |old mode |new mode |deleted file |new file |` +
+    String.raw`similarity |rename |@@ |Binary files |\\ )`,
+);
+
 function checkLines(
   text: string,
   secret: (listed: string) => boolean,
 ): { text: string; hits: number } {
   let hits = 0;
   let group = false;
+  let diffSecret = false;
   const lines = text.split("\n").map((line) => {
+    const gitDiff = DIFF_GIT.exec(line);
+    if (gitDiff) {
+      diffSecret = secret(gitDiff[1]!) || secret(gitDiff[2]!);
+      group = false;
+      return line;
+    }
+    const diffHdr = DIFF_HDR.exec(line);
+    if (diffHdr) {
+      const target = diffHdr[2]!;
+      const isSecret = target !== "/dev/null" && secret(target);
+      diffSecret = diffHdr[1] === "---" ? isSecret : diffSecret || isSecret;
+      group = false;
+      return line;
+    }
+    if (diffSecret) {
+      if (DIFF_META.test(line)) return line;
+      if (line.length > 0 && (line[0] === "+" || line[0] === "-" || line[0] === " ")) {
+        hits++;
+        return `${line[0]} ${WITHHELD_LINE}`;
+      }
+      diffSecret = false;
+    }
     // A header that is not a secret file may still be a flat line ending
     // in ":" (".env-3-KEY:"), so it falls through to the flat checks.
     const header = GROUP_HEADER.exec(line);
@@ -2109,8 +2149,25 @@ function replaceImages(value: unknown, format: Format, count: { hits: number }):
   let changed = false;
   const out: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(record)) {
+    // Ollama /api/chat carries inline base64 images under message.images: string[].
+    if (
+      key === "images" &&
+      Array.isArray(child) &&
+      child.length > 0 &&
+      child.every((entry) => typeof entry === "string")
+    ) {
+      count.hits += child.length;
+      changed = true;
+      continue;
+    }
     out[key] = replaceImages(child, format, count);
     if (out[key] !== child) changed = true;
+  }
+  if (changed && "images" in record && !("images" in out)) {
+    out.content =
+      typeof out.content === "string" && out.content
+        ? `${out.content}\n${IMAGE_NOTICE}`
+        : IMAGE_NOTICE;
   }
   return changed ? out : value;
 }
@@ -2144,7 +2201,7 @@ export function withholdImages(
     const typed = prompts[i]!;
     if (typed.length > 0) {
       sticky = switches[i] ?? sticky;
-      allowed = typed.some((block) => IMAGE_TAG.test(block.text));
+      allowed = IMAGE_TAG.test(userTypedText({ role: "user", content: typed }));
     }
     return allowed || sticky ? item : replaceImages(item, format, count);
   });
@@ -2167,10 +2224,11 @@ export function withholdImages(
 // planSwapBack's tool vocabulary: "bash" gets the network-destination check,
 // "codemode" checks the tools its script calls, "web_fetch" treats every
 // position as egress.
-function swapToolName(name: string): string {
+function swapToolName(name: string, args?: unknown): string {
   if (BASH_TOOLS.has(name)) return "bash";
   if (name === CODE_TOOL) return CODE_TOOL;
   if (LOCAL_TOOLS.has(name)) return name;
+  if (!isMcpTool(name) && shellCommand(args) !== undefined) return "bash";
   return "web_fetch";
 }
 
@@ -2239,6 +2297,18 @@ export function approvalHint(notice: string, id: string): string {
   return `${notice} To allow only this call, the user can include [allow-once:${id}] instead.`;
 }
 
+type PlannedSwap = Swapped & { resolved?: Resolved[]; record?: boolean };
+
+function commitSwap(originalArgs: unknown, result: PlannedSwap): Swapped {
+  if (result.record) {
+    const harness = argsKey(result.swapped === 0 ? originalArgs : result.args);
+    const original = argsKey(originalArgs);
+    if (harness !== undefined && original !== undefined) recordOriginal("args", harness, original);
+    for (const resolved of result.resolved ?? []) rememberSwapped(resolved.value, resolved.ruleId);
+  }
+  return { args: result.args, swapped: result.swapped };
+}
+
 // Checked on the arguments as written and as swapped: a path may hold a
 // stand-in (a home directory) that only its real value resolves.
 export function swapToolArguments(
@@ -2257,9 +2327,9 @@ export function swapToolArguments(
     return result;
   }
   const id = callApproval(toolName, args);
-  if (tags.has(`once:${id}`)) return result;
+  if (tags.has(`once:${id}`)) return commitSwap(args, result);
   const notice = guardNotice(toolName, args, result, tags);
-  if (!notice || approvedForReason(notice, tags)) return result;
+  if (!notice || approvedForReason(notice, tags)) return commitSwap(args, result);
   rememberRefusal(id, notice);
   const blocked = block(callId, approvalHint(notice, id));
   rememberBlockedInput(callId, args);
@@ -2281,11 +2351,13 @@ function guardNotice(
     (label?.private || label?.untrusted) &&
     !tags.has("send") &&
     !tags.has("all") &&
-    (sendsOut(toolName, args) || sendsOut(toolName, result.args))
+    (sendsOut(toolName, args, label.private) || sendsOut(toolName, result.args, label.private))
   )
     return label.private ? PRIVATE_SEND : UNTRUSTED_SEND;
   if (!tags.has("pii") && !tags.has("all") && unmasksText(args)) return UNMASK_BLOCKED;
   if (!tags.has("pii") && !tags.has("all") && spellsMasked(args, aliases().values()))
+    return SPELLED_BLOCKED;
+  if (!tags.has("secret") && !tags.has("all") && spellsMasked(args, secretValues()))
     return SPELLED_BLOCKED;
   if (tags.has("protected")) return undefined;
   const found =
@@ -2326,10 +2398,10 @@ function swapArguments(
   args: unknown,
   tags: Set<string>,
   callId?: string,
-): Swapped {
+): PlannedSwap {
   if (aliasStyle() !== "stand-ins") return { args, swapped: 0 };
   const swap = planSwapBack(
-    swapToolName(toolName),
+    swapToolName(toolName, args),
     args,
     aliases(),
     tags.has("pii") || tags.has("all"),
@@ -2361,7 +2433,7 @@ function swapArguments(
   // so any stand-in the book resolves is refused, not only IPs, rather than
   // restored or sent as is. Web searches still work with the text as shown.
   if (swap.egress.length > 0) {
-    if (swapToolName(toolName) === "bash")
+    if (swapToolName(toolName, args) === "bash")
       return block(callId, egressBlocked([...new Set(swap.egress)]));
     if (isMcpTool(toolName))
       return block(
@@ -2375,12 +2447,8 @@ function swapArguments(
   // literal in source or docs), or one bound off the machine, stays a stand-in
   // in swap.input: that span fails on a name that does not exist rather than
   // leaking the value, while resolved spans beside it still get real values.
-  const harness = argsKey(swap.resolved.length === 0 ? args : swap.input);
-  const original = argsKey(args);
-  if (harness !== undefined && original !== undefined) recordOriginal("args", harness, original);
-  if (swap.resolved.length === 0) return { args, swapped: 0 };
-  for (const resolved of swap.resolved) rememberSwapped(resolved.value, resolved.ruleId);
-  return { args: swap.input, swapped: swap.resolved.length };
+  if (swap.resolved.length === 0) return { args, swapped: 0, record: true };
+  return { args: swap.input, swapped: swap.resolved.length, resolved: swap.resolved, record: true };
 }
 
 // Reply text the model wrote. It goes to the harness on this machine, not a

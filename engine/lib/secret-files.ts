@@ -8,14 +8,45 @@ const SECRET_BASENAMES = new Set([
   ".netrc",
   ".npmrc",
   ".pypirc",
+  ".git-credentials",
+  ".pgpass",
+  ".my.cnf",
+  ".vault-token",
+  ".htpasswd",
   "credentials.json",
+  "credentials.yml.enc",
+  "master.key",
   "kubeconfig",
+  "rclone.conf",
 ]);
 
 const SSH_PRIVATE_KEY = /^id_(?:rsa|ed25519|ecdsa|dsa)(?:_[a-z0-9_-]+)?$/i;
-const SECRET_SUFFIX = /\.(?:pem|p12|pfx|key|keystore)$/i;
+const SECRET_SUFFIX = /\.(?:pem|p12|pfx|key|keystore|ppk|jks|kdbx|p8|tfstate)$/i;
+const SECRETS_DATA_FILE = /^secrets\.(?:ya?ml|json|toml)$/i;
 const ENV_EXAMPLE = /^\.env\.example$/i;
 const ENV_EXAMPLE_SUFFIX = /\.env\.example$/i;
+
+const SECRET_PATH_PATTERNS: readonly RegExp[] = [
+  /\/application_default_credentials\.json$/,
+  /\/(?:gh\/hosts|glab-cli\/config)\.ya?ml$/,
+  /\/\.?kube\/config$/,
+  /\/\.?docker\/config\.json$/,
+  /\/\.aws\/credentials$/,
+  /\/\.?terraform\.d\/credentials\.tfrc\.json$/,
+  /\/gcloud\/(?:[^/]*credentials[^/]*\.db|legacy_credentials\/)/,
+  /\/\.azure\/[^/]*token/,
+  /\/\.gnupg\/(?:private-keys-v1\.d\/|secring\.gpg$)/,
+  /\/sops\/age\/keys\.txt$/,
+  /\/\.cargo\/credentials(?:\.toml)?$/,
+  /\/\.gem\/credentials$/,
+  /\/\.composer\/auth\.json$/,
+  /\/(?:opencode|\.codex)\/auth\.json$/,
+  /\/\.fly\/config\.yml$/,
+  /\/doctl\/config\.yaml$/,
+  /^\/etc\/shadow$/,
+  /^\/etc\/wireguard\/[^/]+\.conf$/,
+  /^\/etc\/networkmanager\/system-connections\/.+/,
+];
 
 function candidates(filePath: string): string[] {
   return filePath.split(/[?:]/).filter(Boolean);
@@ -53,20 +84,12 @@ export function isSecretFile(filePath: string): boolean {
     if (isDotenvName(base)) return true;
     const lower = base.toLowerCase();
     if (SECRET_BASENAMES.has(lower)) return true;
-    if (SSH_PRIVATE_KEY.test(base)) return true;
-    if (SECRET_SUFFIX.test(base)) return true;
-    // Prefix a separator so root-level relative spellings match the suffix
-    // rules below ("kube/config", not just "x/kube/config" or "/kube/config").
-    const pathLower = `/${normalized}`.toLowerCase();
-    if (pathLower.endsWith("/application_default_credentials.json")) return true;
-    if (pathLower.endsWith("/gh/hosts.yml") || pathLower.endsWith("/gh/hosts.yaml")) return true;
-    if (/(?:^|\/)\.kube\/config$/.test(pathLower) || pathLower.endsWith("/kube/config"))
+    if (lower === "terraform.tfstate" || lower.startsWith("terraform.tfstate.")) return true;
+    if (SSH_PRIVATE_KEY.test(base) || SECRET_SUFFIX.test(base) || SECRETS_DATA_FILE.test(base))
       return true;
-    if (
-      /(?:^|\/)\.docker\/config\.json$/.test(pathLower) ||
-      pathLower.endsWith("/docker/config.json")
-    )
-      return true;
-    return false;
+    // Prefix a single separator so both relative ("kube/config") and absolute
+    // ("/etc/shadow") paths match the suffix and root rules below.
+    const pathLower = `/${normalized.replace(/^\/+/, "")}`.toLowerCase();
+    return SECRET_PATH_PATTERNS.some((pattern) => pattern.test(pathLower));
   });
 }

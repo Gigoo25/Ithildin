@@ -3045,4 +3045,67 @@ describe("Codex tools", () => {
       swapped: 0,
     });
   });
+
+  it("withholds diff hunks and Ollama images, checks Origin, and falls back by body", async () => {
+    // Unified diff hunk for .env withheld, normal file hunk preserved.
+    const diffOut = [
+      "diff --git a/.env b/.env",
+      "index 111..222 100644",
+      "--- a/.env",
+      "+++ b/.env",
+      "@@ -1 +1 @@",
+      "-SECRET=oldpass",
+      "+SECRET=newpass",
+      "diff --git a/app.ts b/app.ts",
+      "--- a/app.ts",
+      "+++ b/app.ts",
+      "@@ -1 +1 @@",
+      "+const ok = 1;",
+    ].join("\n");
+    const diffRes = redactRequest("anthropic", {
+      messages: [
+        { role: "user", content: "show diff" },
+        {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "td1", name: "Bash", input: { command: "git diff" } }],
+        },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "td1", content: diffOut }] },
+      ],
+    });
+    const diffSent = JSON.stringify(diffRes.body);
+    expect(diffSent).not.toContain("oldpass");
+    expect(diffSent).not.toContain("newpass");
+    expect(diffSent).toContain("const ok = 1;");
+
+    // Ollama message.images[] withheld unless [allow-images].
+    const ollama = redactRequest("chat", {
+      messages: [{ role: "user", content: "look", images: ["iVBORw0KGgo="] }],
+    });
+    const msg = (ollama.body.messages as Array<Record<string, unknown>>)[0]!;
+    expect(msg.images).toBeUndefined();
+    expect(String(msg.content)).toContain(IMAGE_NOTICE);
+
+    // Non-standard path with messages[] falls back to body-shape detection; cross-origin refused.
+    const up = fakeUpstream(() => Response.json({ message: { content: "ok" } }));
+    const handler = createHandler(DEFAULT_ROUTES, up.fetch);
+    const chatRes = await handler(
+      post("anthropic/api/chat", { messages: [{ role: "user", content: `mail ${EMAIL}` }] }),
+    );
+    // Request still masked; the reply on an unread path is refused, not passed unchecked.
+    expect(chatRes.status).toBe(502);
+    expect(JSON.stringify(up.seen[0]!.body)).not.toContain(EMAIL);
+
+    const badOrigin = await handler(
+      new Request("http://127.0.0.1/dashboard/activity", {
+        headers: { origin: "https://evil.example" },
+      }),
+    );
+    expect(badOrigin.status).toBe(403);
+    const okOrigin = await handler(
+      new Request("http://127.0.0.1/dashboard/activity", {
+        headers: { origin: "http://127.0.0.1" },
+      }),
+    );
+    expect(okOrigin.status).toBe(200);
+  });
 });

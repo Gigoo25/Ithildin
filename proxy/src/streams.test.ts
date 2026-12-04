@@ -77,6 +77,28 @@ describe("held text", () => {
     ]);
     expect(out.map((d) => d.choices[0].delta.content ?? "").join("")).toBe(`to ${EMAIL}`);
   });
+
+  it("holds a multi-word stand-in split across deltas at the space between its words", () => {
+    const realName = "Zqxina Velmarr";
+    const masked = (
+      redactRequest("anthropic", {
+        messages: [{ role: "user", content: `From: ${realName}` }],
+      }).body as { messages: Array<{ content: string }> }
+    ).messages[0]!.content.slice("From: ".length);
+    const [firstWord, secondWord] = masked.split(" ");
+    expect(secondWord).toBeDefined();
+    const rewriter = createRewriter("anthropic", new Set());
+    rewriter.push(sse({ type: "content_block_start", index: 0, content_block: { type: "text" } }));
+    const delta = (text: string) =>
+      sse({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
+    const events = parsed([
+      ...rewriter.push(delta(`Hi ${firstWord} `)),
+      ...rewriter.push(delta(`${secondWord}!`)),
+      ...rewriter.push(sse({ type: "content_block_stop", index: 0 })),
+    ]);
+    const text = events.map((d) => d.delta?.text ?? "").join("");
+    expect(text).toBe(`Hi ${realName}!`);
+  });
 });
 
 describe("a Responses stream", () => {

@@ -29,8 +29,10 @@ import type { Format } from "./redact.ts";
 const TAGS = "\\u{E0000}-\\u{E007F}";
 // Variation selectors: one byte each in the usual smuggling encoding.
 const SELECTORS = "\\uFE00-\\uFE0F\\u{E0100}-\\u{E01EF}";
-// Zero-width spaces, joiners, invisible operators, the mid-text BOM.
-const ZERO_WIDTH = "\\u200B-\\u200D\\u2060-\\u2064\\uFEFF\\u180E";
+// Zero-width spaces, joiners, invisible operators, soft hyphen, fillers, mid-text BOM.
+const ZERO_WIDTH_CORE =
+  "\\u200B-\\u200D\\u2060-\\u2064\\uFEFF\\u180E\\u034F\\u061C\\u115F\\u1160\\u3164\\uFFA0";
+const ZERO_WIDTH = `${ZERO_WIDTH_CORE}\\u00AD`;
 // Embeddings, overrides and isolates; plain LRM/RLM reorder nothing.
 const DIRECTION = "\\u202A-\\u202E\\u2066-\\u2069";
 
@@ -46,8 +48,11 @@ const RUN = new RegExp(
     `|([${DIRECTION}])`,
   "gu",
 );
+const ZERO_WIDTH_ALL = new RegExp(`[${ZERO_WIDTH}]`, "gu");
+const ZERO_WIDTH_STRICT = new RegExp(`[${ZERO_WIDTH_CORE}]`, "gu");
 // Letters of the right-to-left scripts, where direction controls are ordinary.
 const RTL = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/;
+const RTL_WINDOW = 80;
 const ONLY_SELECTORS = new RegExp(`^[${SELECTORS}]+$`, "u");
 
 export const HIDDEN_PREFIX = "[ithildin: hidden";
@@ -75,17 +80,45 @@ function marker(run: string): string {
   return `${HIDDEN_PREFIX}: ${[...run].length} invisible characters]`;
 }
 
+// Strips invisible characters scattered inside an ASCII-bearing token
+// (`A\u200BK\u200BI\u200BA`) so secret rules still see the token. Single marks
+// (`soft\u200Bbreak`) and emoji ZWJ sequences pass untouched.
+function stripInterspersed(text: string): { text: string; runs: number } {
+  if (!ZERO_WIDTH_ALL.test(text)) return { text, runs: 0 };
+  ZERO_WIDTH_ALL.lastIndex = 0;
+  let runs = 0;
+  const out = text.replace(/\S+/g, (token) => {
+    if (!/[A-Za-z0-9]/.test(token)) return token;
+    const strict = token.match(ZERO_WIDTH_STRICT)?.length ?? 0;
+    const total = token.match(ZERO_WIDTH_ALL)?.length ?? 0;
+    if (strict < 2 && total < 3) return token;
+    runs++;
+    return token.replace(ZERO_WIDTH_ALL, "");
+  });
+  return { text: out, runs };
+}
+
 // One text with its hidden runs made visible, and how many there were.
 export function revealText(text: string): { text: string; runs: number } {
   if (!ANY.test(text)) return { text, runs: 0 };
-  const rtl = RTL.test(text);
   let runs = 0;
-  const out = text.replace(RUN, (run: string, flag?: string, direction?: string) => {
-    if (flag !== undefined || (direction !== undefined && rtl)) return run;
-    runs++;
-    return direction !== undefined ? "" : marker(run);
-  });
-  return { text: out, runs };
+  const replaced = text.replace(
+    RUN,
+    (run: string, flag: string | undefined, direction: string | undefined, offset: number) => {
+      if (flag !== undefined) return run;
+      if (direction !== undefined) {
+        const start = Math.max(0, offset - RTL_WINDOW);
+        const end = Math.min(text.length, offset + run.length + RTL_WINDOW);
+        if (RTL.test(text.slice(start, end))) return run;
+        runs++;
+        return "";
+      }
+      runs++;
+      return marker(run);
+    },
+  );
+  const cleaned = stripInterspersed(replaced);
+  return { text: cleaned.text, runs: runs + cleaned.runs };
 }
 
 // Where hidden text was found, for the journal: a top-level field, or a turn.

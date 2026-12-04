@@ -4,6 +4,7 @@ import {
   beginScanBudget,
   withScanBudget,
   compileRule,
+  setRuntimeInventory,
   RULES,
   scan,
   scanWindows,
@@ -212,15 +213,15 @@ describe("env-assignment in prose", () => {
 });
 
 describe("local rule additions", () => {
-  it("detects provider prefixes added locally", () => {
+  it("detects provider prefixes added locally and deduplicated in default config", () => {
     for (const [text, id] of [
-      [`key: hf_${"aB3xK9mQ2wR7vT5zY8cN1jF4hL6pD0sGq1"}`, "huggingface"],
-      [`signing: whsec_a1b2c3d4e5f6g7h8i9j0k1l2m3n4`, "stripe-webhook"],
+      [`key: hf_${"aB3xK9mQ2wR7vT5zY8cN1jF4hL6pD0sGq1"}`, "huggingface-token"],
+      [`signing: whsec_a1b2c3d4e5f6g7h8i9j0k1l2m3n4`, "stripe-secret-key"],
       [`Authorization: Bearer AbCdEf1234567890abcdefGHIJKL`, "bearer"],
       [
         "DefaultEndpointsProtocol=https;AccountKey=" +
           "q2Zw8xR5tY3uI9oP1aS6dF7gH0jK4lM9nbV2cX5zB8mQ3wE6rT1yU4iO0pL7kJ9hG+dz/==;",
-        "azure-storage",
+        "azure-storage-key",
       ],
     ] as const) {
       const findings = scan(text);
@@ -258,50 +259,22 @@ describe("local rule additions", () => {
     }
   });
 
-  it("synthesizes fleet hostnames and usernames", () => {
+  it("synthesizes structural hostnames and usernames without hardcoded fleet literals", () => {
     for (const [text, id, secretValue] of [
-      ["deploy to FatMan tonight", "pii-fleet-host", "FatMan"],
-      ['hostAlias = "Mini"', "pii-fleet-host-short", "Mini"],
-      ["User rstocchi logs in", "pii-fleet-user", "rstocchi"],
-      ["path /home/rob/nix-dotfiles", "pii-home-user", "rob"],
-      ['username = "rob"', "pii-fleet-user-context", "rob"],
+      ["path /home/operator/nix-dotfiles", "pii-home-user", "operator"],
       ["path /home/newhire/docs", "pii-home-user", "newhire"],
       ["camera at adalina-room.lan:7447", "pii-internal-host", "adalina-room.lan"],
       ["peer 100.96.26.43 up", "pii-tailscale-ip", "100.96.26.43"],
-      ["ssh deploy@FatMan", "pii-user-at-host", "deploy"],
+      ["ssh deploy@buildbox", "pii-user-at-host", "deploy"],
       ['owner = "docs-team"', "pii-labeled-user", "docs-team"],
     ] as const) {
       const findings = scan(text);
       expect(findings.some((f) => f.ruleId === id)).toBe(true);
       expect(findings.some((f) => f.ruleId === id && f.secretValue === secretValue)).toBe(true);
     }
-  });
-
-  it("does not fire fleet inventory on ordinary prose", () => {
-    expect(scan("they rob banks").some((f) => f.ruleId === "pii-fleet-user-context")).toBe(false);
-    expect(scan("mini pc review").some((f) => f.ruleId === "pii-fleet-host-short")).toBe(false);
-    for (const text of [
-      "Inkling 2 Mini is out",
-      "ggml-org/Inkling-2-Mini-GGUF",
-      "Inkling-2-Mini",
-      "Mini-instruct",
-    ]) {
-      expect(scan(text).some((f) => f.ruleId === "pii-fleet-host-short")).toBe(false);
-    }
-    for (const text of ["ssh Mini", "nixosConfigurations.Mini.config", "host Mini is up"]) {
-      expect(scan(text).some((f) => f.ruleId === "pii-fleet-host-short")).toBe(true);
-    }
-    // A context word within the window is not enough: the literal is an
-    // English verb, and only an identity label right before it names a user.
-    for (const text of [
-      "Sam tried to rob the account",
-      "a login can rob a login",
-      "login failed for rob tonight",
-    ]) {
-      expect(scan(text).some((f) => f.ruleId === "pii-fleet-user-context")).toBe(false);
-    }
-    for (const text of ["User rob logs in", "ssh rob@box", "owner: 'rob'"]) {
-      expect(scan(text).some((f) => f.ruleId === "pii-fleet-user-context")).toBe(true);
+    // No hardcoded personal fleet literals ship in the built-in rules.
+    for (const text of ["Inkling 2 Mini is out", "mini pc review", "they rob banks"]) {
+      expect(scan(text).filter((f) => f.category === "pii")).toEqual([]);
     }
   });
 
@@ -538,26 +511,32 @@ describe("local rule additions", () => {
     expect(scan("192.168.1.10").some((f) => f.ruleId === "pii-ipv4")).toBe(true);
   });
 
-  it("detects wallet addresses, WIF keys, and valid IBANs", () => {
+  it("detects checksum-valid wallet addresses, WIF keys, and valid IBANs", () => {
+    const p2pkh = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+    const bech32 = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    const bech32m = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0";
+    const wif = "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ";
     for (const [text, id, secretValue] of [
-      ["pay 1A2B3C4D5E6F7G8H9J2K3M4N5P6Q7R8", "btc-address", "1A2B3C4D5E6F7G8H9J2K3M4N5P6Q7R8"],
-      [
-        "pay bc1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8g",
-        "btc-address",
-        "bc1qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8g",
-      ],
+      [`pay ${p2pkh}`, "btc-address", p2pkh],
+      [`pay ${bech32}`, "btc-address", bech32],
+      [`pay ${bech32m}`, "btc-address", bech32m],
       [
         "to 0x1234567890abcdef1234567890abcdef12345678",
         "eth-address",
         "0x1234567890abcdef1234567890abcdef12345678",
       ],
-      [`key 5${"J".repeat(50)}`, "wif-private-key", `5${"J".repeat(50)}`],
+      [`key ${wif}`, "wif-private-key", wif],
       ["iban DE89370400440532013000", "iban", "DE89370400440532013000"],
     ] as const) {
       const findings = scan(text);
       expect(findings.some((f) => f.ruleId === id)).toBe(true);
       expect(findings.some((f) => f.ruleId === id && f.secretValue === secretValue)).toBe(true);
     }
+    // Bad-checksum lookalikes (e.g. Base58 identifiers) are rejected.
+    expect(
+      scan("pay 1A2B3C4D5E6F7G8H9J2K3M4N5P6Q7R8").some((f) => f.ruleId === "btc-address"),
+    ).toBe(false);
+    expect(scan(`key 5${"J".repeat(50)}`).some((f) => f.ruleId === "wif-private-key")).toBe(false);
     expect(scan("iban DE00123456789012345678").some((f) => f.ruleId === "iban")).toBe(false);
     // In the groups of four it is printed in, without the word after it.
     for (const [text, secretValue] of [
@@ -984,6 +963,93 @@ describe("placeholder words in user and host slots", () => {
     expect(scan("ssh zqxops@buildbox").some((f) => f.ruleId === "pii-user-at-host")).toBe(true);
     expect(scan("user: zqxops\n").some((f) => f.ruleId === "pii-labeled-user")).toBe(true);
     expect(scan("hostname = zqxbuild").some((f) => f.ruleId === "pii-labeled-host")).toBe(true);
+    // JSON-quoted forms and Unicode accented names.
+    expect(scan('{"user": "zqxops"}').some((f) => f.ruleId === "pii-labeled-user")).toBe(true);
+    expect(scan('{"hostname": "zqxbuild"}').some((f) => f.ruleId === "pii-labeled-host")).toBe(
+      true,
+    );
+    expect(scan('{"sender": "José García"}').some((f) => f.ruleId === "pii-labeled-name")).toBe(
+      true,
+    );
+  });
+
+  it("detects expanded secret, PII, diff-prefixed PEM, and context-gated rules", () => {
+    const snowflake = Buffer.from("123456789012345678").toString("base64url");
+    const discord = `${snowflake}.GhIjKl.${"A".repeat(27)}`;
+    const awsSess = `FwoGZXIvYXdzE${"A".repeat(100)}==`;
+    const gcpRefresh = `1//0${"aB3dE5fG7h".repeat(5)}`;
+    const sas = `https://acct.blob.core.windows.net/c?sv=2022-11-02&sig=${"A".repeat(40)}%2B%3D`;
+    const tfc = `${"a1b2c3d4e5f6g7"}.atlasv1.${"X".repeat(64)}`;
+    const op = `ops_eyJ${"A".repeat(100)}`;
+    const bcrypt = "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+    const nsec = "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5";
+    const wg = `PrivateKey = ${"A".repeat(43)}=`;
+    const diffPem = [
+      "+-----BEGIN OPENSSH PRIVATE KEY-----",
+      `+${"A".repeat(40)}`,
+      "+-----END OPENSSH PRIVATE KEY-----",
+    ].join("\n");
+    const putty = [
+      "PuTTY-User-Key-File-2: ssh-rsa",
+      "Encryption: none",
+      `Private-MAC: ${"a".repeat(40)}`,
+    ].join("\n");
+    for (const [text, id] of [
+      [`token=${awsSess}`, "aws-session-token"],
+      [`refresh=${gcpRefresh}`, "gcp-oauth-refresh"],
+      [sas, "azure-sas-url"],
+      [`bot ${discord}`, "discord-bot-token"],
+      [`cfat_${"a1B2c3D4e5".repeat(4)}`, "cloudflare-token"],
+      [tfc, "terraform-cloud-token"],
+      [op, "onepassword-token"],
+      [`key=phc_${"A1b2C3d4".repeat(5)}`, "modern-saas-tokens"],
+      ["Authorization: Token a1b2c3d4e5f6g7h8i9j0", "auth-header-token"],
+      [`X-Amz-Security-Token=${"A1b2C3d4".repeat(6)}`, "aws-sigv4"],
+      [bcrypt, "password-hash"],
+      [nsec, "nostr-nsec"],
+      [wg, "wireguard-key"],
+      [diffPem, "private-key"],
+      [putty, "putty-private-key"],
+      ["redis://:supersecretpass@cache.internal:6379/0", "connection-string"],
+      ["ssn: 123456789", "pii-ssn-compact"],
+      ["NHS number 943 476 5919", "pii-uk-nhs"],
+      ["postcode SW1A 1AA", "pii-uk-postcode"],
+      ["SIN 130-692-544", "pii-ca-sin"],
+      ["PAN ABCDE1234F", "pii-in-pan"],
+      ["CPF 529.982.247-25", "pii-br-cpf"],
+      ["routing 021000021", "pii-us-aba-routing"],
+      ["L898902C36UTO7408122F1204159ZE184226B<<<<<10", "pii-passport-mrz"],
+      ["Mail to P.O. Box 4812", "pii-po-box"],
+      ["123 Maple Street Apt 4B", "pii-street-address"],
+      [`mac address ${"AB".repeat(6)}`, "pii-customer-mac"],
+      ["マイナンバー 123456789018", "pii-mynumber-jp"],
+      ["Steuer-ID 86095742719", "pii-steuer-id-de"],
+    ] as const) {
+      expect([id, scan(text).some((f) => f.ruleId === id)]).toEqual([id, true]);
+    }
+    // Context-gated bare numbers/hex, bad IPv4, asset names, and MIME types stay clean.
+    expect(scan("id 123456789018").some((f) => f.ruleId === "pii-mynumber-jp")).toBe(false);
+    expect(scan("id 86095742719").some((f) => f.ruleId === "pii-steuer-id-de")).toBe(false);
+    expect(scan("AB".repeat(6)).some((f) => f.ruleId === "pii-customer-mac")).toBe(false);
+    expect(scan("ip 999.999.999.999").some((f) => f.ruleId === "pii-ipv4-public")).toBe(false);
+    expect(scan("icon@2x.png").some((f) => f.ruleId === "pii-customer-email")).toBe(false);
+    expect(
+      scan("token=application/x-www-form-urlencoded").some((f) => f.ruleId === "env-assignment"),
+    ).toBe(false);
+    // Spaced od -c inventory match exercises hasSpacedTriple prefilter.
+    setRuntimeInventory([{ id: "rt-host", literal: "ZQXHOST", match: "token" }]);
+    try {
+      expect(
+        scan("0000000   Z   Q   X   H   O   S   T").some(
+          (f) => f.ruleId === "pii-inventory-rt-host",
+        ),
+      ).toBe(true);
+      expect(
+        scan("plain prose with no spaced chars").some((f) => f.ruleId === "pii-inventory-rt-host"),
+      ).toBe(false);
+    } finally {
+      setRuntimeInventory([]);
+    }
   });
 });
 

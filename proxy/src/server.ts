@@ -46,7 +46,7 @@ import { configHome, NAME } from "../engine/lib/names.ts";
 import { aliasStyle } from "../engine/lib/rules.ts";
 import { type ActivityEvent, observeActivity } from "../engine/lib/activity.ts";
 import { DASHBOARD_CSP, DASHBOARD_HTML, DASHBOARD_PATH } from "./dashboard.ts";
-import { type Context, EventLog, kindOf, preview } from "./events.ts";
+import { type Context, EventLog, kindOf, preview, shortSession } from "./events.ts";
 import { type MaskedValue, SentRequests } from "./requests.ts";
 import {
   firstPrompt,
@@ -164,6 +164,16 @@ export function formatForPath(pathname: string): Format | undefined {
   if (pathname.endsWith("/responses")) return "responses";
   // Gemini's own API, as opencode Go's Gemini models are called.
   if (/\/models\/[^/]+:(?:generateContent|streamGenerateContent)$/.test(pathname)) return "gemini";
+  return undefined;
+}
+
+// Shape fallback when the endpoint path is unrecognized (/v1/responses/compact,
+// Ollama /api/chat), so request scanning still picks the right conversation key.
+export function formatForBody(body: Record<string, unknown>): Format | undefined {
+  if (Array.isArray(body.contents)) return "gemini";
+  if (Array.isArray(body.input)) return "responses";
+  if (Array.isArray(body.messages))
+    return "system" in body && "max_tokens" in body ? "anthropic" : "chat";
   return undefined;
 }
 
@@ -639,7 +649,7 @@ async function scanRequest(
     const parsed = parseRequestObject(raw);
     if (parsed instanceof Response) return parsed;
     await redact.warm?.(parsed);
-    return redactBody(parsed, format ?? "chat", redact, session);
+    return redactBody(parsed, format ?? formatForBody(parsed) ?? "chat", redact, session);
   }
   if (raw.length > 0)
     return refuse(415, `non-JSON request body (${type || "no content-type"}) cannot be scanned`);
@@ -841,9 +851,9 @@ async function forward(
   if (routed instanceof Response) return routed;
   const context = requestContext(stores, name, sent.rest, session);
   const id = recordScan({ book, events, kept }, context, scanned, shaped.on, shaped);
-  const broke = noteBreak(stores, context, format, scanned, shaped);
   const stopped = watchOutgoing(events, context, scanned, sent);
   if (stopped) return stopped;
+  const broke = noteBreak(stores, context, format, scanned, shaped);
   const renamed = nameSession(names, session, scanned);
   const ask = session ? titleAsk(scanned.object) : undefined;
 
@@ -1067,13 +1077,6 @@ export function cacheTrail(
   return `${at}${model} markers=${markerText(body) || "none"}`;
 }
 
-// Eight characters that tell a session from the others. opencode's ids
-// (`ses_` then a time-ordered part) share their start between sessions begun
-// close together, so theirs are told by the random end instead.
-function shortSession(id: string): string {
-  return id.startsWith("ses_") ? id.slice(-8) : id.slice(0, 8);
-}
-
 // Whether this request broke its conversation's cached prefix, and where:
 // counted for the dashboard, and the journal's words for it. Only a main
 // request is compared, since a side request has a conversation of its own.
@@ -1294,11 +1297,14 @@ function blockedReply(url: URL): Response {
 // request came from in sec-fetch-site; curl and the agents send none.
 function ownRefusal(own: string, request: Request, url: URL): Response | undefined {
   const site = request.headers.get("sec-fetch-site");
+  const origin = request.headers.get("origin");
   // Following a link to the page is fine; it is what the page then fetches
   // that must come from the page itself.
   const opened = own === "dashboard" && request.headers.get("sec-fetch-mode") === "navigate";
-  const foreign = site !== null && site !== "same-origin" && site !== "none" && !opened;
-  if (!LOCAL_HOSTS.has(url.hostname) || foreign) return errorReply(403, "forbidden");
+  const foreignSite = site !== null && site !== "same-origin" && site !== "none" && !opened;
+  const foreignOrigin = origin !== null && origin !== url.origin && !opened;
+  if (!LOCAL_HOSTS.has(url.hostname) || foreignSite || foreignOrigin)
+    return errorReply(403, "forbidden");
   const allowed = own === "mcp" ? ["POST"] : ["GET", "HEAD"];
   if (allowed.includes(request.method)) return undefined;
   return errorReply(405, `${request.method} not allowed`, { allow: allowed.join(", ") });
@@ -1523,12 +1529,14 @@ function watchOutgoing(
   if (hits.length === 0) return undefined;
   const places = [...new Set(hits.map((hit) => hit.where))].join(", ");
   for (const hit of hits) {
-    const action = hit.source === "watch" ? policy.action : "flag";
+    const action = hit.source === "watch" ? policy.action : policy.knownAction;
     const { value: term, source, where, start } = hit;
     events.leaked(context, { term, source, where, start }, action);
   }
   log(`watch list: ${hits.length} hit(s) in the request to ${context.route} (${places})`);
-  const blocking = policy.action === "block" && hits.some((hit) => hit.source === "watch");
+  const blocking =
+    (policy.action === "block" && hits.some((hit) => hit.source === "watch")) ||
+    (policy.knownAction === "block" && hits.some((hit) => hit.source === "known"));
   if (!blocking) return undefined;
   return refuse(
     403,

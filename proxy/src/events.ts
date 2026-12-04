@@ -147,7 +147,13 @@ export const TALLIES_MAX = 200;
 // Stand-ins remembered, to log each value once. A value past the limit that
 // comes back is logged again.
 export const SEEN_MAX = 1000;
-const SESSION_CHARS = 8;
+// Eight characters that tell a session from the others. opencode's ids
+// (`ses_` then a time-ordered part) share their start between sessions begun
+// close together, so theirs are told by the random end instead.
+export function shortSession(id: string): string {
+  return id.startsWith("ses_") ? id.slice(-8) : id.slice(0, 8);
+}
+
 const BROKE_MAX = 1000;
 // Characters of the sent request shown on each side of a stand-in.
 const AROUND_CHARS = 100;
@@ -427,7 +433,7 @@ export class EventLog {
   }
 
   private add(context: Context | undefined, entry: Omit<Entry, "id" | "time" | "route">): void {
-    const session = context?.session?.slice(0, SESSION_CHARS);
+    const session = context?.session ? shortSession(context.session) : undefined;
     this.entries.push({
       ...entry,
       id: ++this.lastId,
@@ -604,7 +610,7 @@ export class EventLog {
   // Everything after `since` (an entry id; 0 for all), with the stats.
   // A session's tally, moved to the back as the most recently heard from.
   private tally(context: Context | undefined): Tally | undefined {
-    const key = context?.session?.slice(0, SESSION_CHARS);
+    const key = context?.session ? shortSession(context.session) : undefined;
     if (!key) return undefined;
     const tally = this.tallies.get(key) ?? newTally();
     this.tallies.delete(key);

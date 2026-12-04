@@ -150,7 +150,7 @@ describe("self-test", () => {
     expect(report.failures).toEqual(
       labels
         .flatMap((label) => [
-          label.endsWith("streamed")
+          label.endsWith("streamed") && !label.startsWith("gemini")
             ? `${label}: tool call not swapped back`
             : `${label}: real value sent off the machine`,
           `${label}: protected change not blocked`,

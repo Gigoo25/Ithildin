@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { setting } from "../engine/lib/names.ts";
-import type { Context } from "./events.ts";
+import { type Context, shortSession } from "./events.ts";
 
 export const KEEP_DEFAULT = 20;
 export const KEEP_MAX = 200;
@@ -22,7 +22,6 @@ export const KEPT_CHARS_MAX = 128 * 1024 * 1024;
 // Longest reply thinking kept for one request, in characters. A reply thinks
 // far less than this; it bounds one that runs on.
 export const THINKING_CHARS_MAX = 1024 * 1024;
-const SESSION_CHARS = 8;
 
 export interface SentSummary {
   id: number;
@@ -275,7 +274,7 @@ export class SentRequests {
       time: this.now(),
       route,
       endpoint,
-      ...(session ? { session: session.slice(0, SESSION_CHARS) } : {}),
+      ...(session ? { session: shortSession(session) } : {}),
       ...(sessionName ? { sessionName } : {}),
       ...(turn ? { turn } : {}),
       main,

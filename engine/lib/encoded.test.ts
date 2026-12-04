@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { redactText } from "../core.ts";
 import { base64Wrapped, hexdumpC, odX, xxd, xxdPlain } from "./encoded-fixtures.ts";
 import { encodedBlocks, redactCopies, rot13, spellsValue } from "./encoded.ts";
@@ -51,6 +52,49 @@ describe("encoded copies of a value", () => {
       "00000000-1111-2222-3333-444444444444",
     ].join("\n");
     expect(encodedBlocks(text)).toEqual([]);
+  });
+
+  it("decodes UTF-16LE base64, gzip+base64, base32 and contiguous percent-encoding", () => {
+    setRuntimeInventory(collectRuntimeIdentity({ hostname: HOST }));
+    const ps = Buffer.from(`echo ${HOST} && hostname`, "utf16le").toString("base64");
+    expect(redactText(`powershell -EncodedCommand ${ps}`).text).toContain(
+      "encoded data holding personal data",
+    );
+    const gz = gzipSync(file).toString("base64");
+    expect(redactText(`payload=${gz}`).text).toContain("encoded data holding personal data");
+    // Corrupt gzip magic is skipped cleanly without crashing.
+    const badGz = Buffer.from([
+      0x1f, 0x8b, 0x08, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    ]).toString("base64");
+    expect(redactText(`blob=${badGz}`).text).toBe(`blob=${badGz}`);
+    // RFC 4648 base32 encoding of a string holding HOST.
+    const b32Alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    const toBase32 = (buf: Buffer) => {
+      let bits = 0;
+      let val = 0;
+      let out = "";
+      for (const byte of buf) {
+        val = (val << 8) | byte;
+        bits += 8;
+        while (bits >= 5) {
+          out += b32Alpha[(val >>> (bits - 5)) & 31];
+          bits -= 5;
+        }
+      }
+      if (bits > 0) out += b32Alpha[(val << (5 - bits)) & 31];
+      return out.padEnd(Math.ceil(out.length / 8) * 8, "=");
+    };
+    const b32 = toBase32(Buffer.from(`connect to ${HOST} now`));
+    expect(redactText(`token=${b32}`).text).toContain("encoded data holding personal data");
+    const pct = [...Buffer.from(`host=${HOST}`)]
+      .map((b) => `%${b.toString(16).padStart(2, "0")}`)
+      .join("");
+    expect(redactText(`https://example.com/?q=${pct}`).text).toContain(
+      "encoded data holding personal data",
+    );
+    // Benign URL with isolated %20 stays untouched.
+    const benign = "https://example.com/hello%20world";
+    expect(encodedBlocks(benign)).toEqual([]);
   });
 
   it("is lifted by [allow-pii]", () => {

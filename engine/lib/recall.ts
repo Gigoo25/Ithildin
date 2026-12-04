@@ -141,7 +141,7 @@ export class Recall {
   save(file: string, lines: Record<string, unknown>[]): void {
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-      const tmp = `${file}.tmp`;
+      const tmp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(lines), { mode: 0o600 });
       fs.renameSync(tmp, file);
     } catch {

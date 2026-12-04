@@ -204,4 +204,19 @@ describe("review safety regressions", () => {
   it("reprocessing sanitized JSON preserves tokens", () => {
     sanitize('{"account_number":12345,"password":"invented phrase"}', "", true);
   });
+
+  it("treats oversized non-JSON logs, INI, TOML and code as malformed, not incomplete", () => {
+    const pad = "x".repeat(STRUCTURED_MAX_CHARS);
+    for (const nonJson of [
+      `[2026-01-01] log ${pad}`,
+      `[Unit]\nDescription=${pad}`,
+      `[[servers]]\nname="${pad}"`,
+      `{ const x = "${pad}"; }`,
+    ]) {
+      expect(inspectDocument(nonJson).status).toBe("malformed");
+    }
+    expect(
+      inspectDocument('{"api-key":"invented phrase","webhook-secret":"invented secret"}').findings,
+    ).toHaveLength(2);
+  });
 });

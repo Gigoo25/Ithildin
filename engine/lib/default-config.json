@@ -17,7 +17,7 @@
     {
       "id": "private-key",
       "description": "PEM Private Key",
-      "regex": "-----BEGIN ((RSA|EC|DSA|PGP|OPENSSH|ENCRYPTED|SSH2 ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?(?:-----(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)[ \\t]*[A-Za-z][A-Za-z0-9-]*:[^\\r\\n\\\\]*)*(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)[ \\t]*(?=(?:\\r?\\n|\\\\r\\\\n|\\\\n)))?(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)[ \\t]*[A-Za-z0-9+/=]+[ \\t]*(?=\\r?\\n|\\\\r\\\\n|\\\\n|[\"'`]|$))*(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)[ \\t]*-----END (?:(?:RSA|EC|DSA|PGP|OPENSSH|ENCRYPTED|SSH2 ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?-----)?)?",
+      "regex": "-----BEGIN ((RSA|EC|DSA|PGP|OPENSSH|ENCRYPTED|SSH2 ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?(?:-----(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)(?:[ \\t]*(?:[+-]|\\d+→))?[ \\t]*[A-Za-z][A-Za-z0-9-]*:[^\\r\\n\\\\]*)*(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)(?:[ \\t]*(?:[+-]|\\d+→))?[ \\t]*(?=(?:\\r?\\n|\\\\r\\\\n|\\\\n)))?(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)(?:[ \\t]*(?:[+-]|\\d+→))?[ \\t]*[A-Za-z0-9+/=]+[ \\t]*(?=\\r?\\n|\\\\r\\\\n|\\\\n|[\"'`]|$))*(?:(?:\\r?\\n|\\\\r\\\\n|\\\\n)(?:[ \\t]*(?:[+-]|\\d+→))?[ \\t]*-----END (?:(?:RSA|EC|DSA|PGP|OPENSSH|ENCRYPTED|SSH2 ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?-----)?)?",
       "category": "secret"
     },
     {
@@ -29,7 +29,7 @@
     {
       "id": "github-fine-grained",
       "description": "GitHub Fine-Grained Token",
-      "regex": "github_pat_[A-Za-z0-9_]{82}",
+      "regex": "github_pat_[A-Za-z0-9_]{80,}",
       "category": "secret"
     },
     {
@@ -47,7 +47,7 @@
     {
       "id": "slack-token",
       "description": "Slack Token",
-      "regex": "(?:xox[abeprs]|xapp|xwfp)-[0-9a-zA-Z-]{10,72}",
+      "regex": "(?:xox[abeprs]|xoxe\\.xox[bp]|xapp|xwfp)-[0-9a-zA-Z-]{10,160}",
       "category": "secret"
     },
     {
@@ -95,13 +95,13 @@
     {
       "id": "stripe-secret-key",
       "description": "Stripe Secret Key",
-      "regex": "(?:sk_(?:live|test|org))_[0-9a-zA-Z]{24}|whsec_[0-9a-zA-Z]{32,}",
+      "regex": "(?:sk_(?:live|test|org))_[0-9a-zA-Z]{24,}|whsec_[0-9a-zA-Z]{24,}",
       "category": "secret"
     },
     {
       "id": "stripe-restricted-key",
       "description": "Stripe Restricted Key",
-      "regex": "rk_(live|test)_[0-9a-zA-Z]{24}",
+      "regex": "rk_(live|test)_[0-9a-zA-Z]{24,}",
       "category": "secret"
     },
     {
@@ -132,13 +132,13 @@
     {
       "id": "huggingface-token",
       "description": "Hugging Face Access Token",
-      "regex": "(?:hf_[a-zA-Z0-9]{34}|api_org_[a-zA-Z0-9]{34})",
+      "regex": "(?:hf_[a-zA-Z0-9]{34,}|api_org_[a-zA-Z0-9]{34,})",
       "category": "secret"
     },
     {
       "id": "groq-key",
       "description": "Groq API Key",
-      "regex": "gsk_[A-Za-z0-9]{52}",
+      "regex": "gsk_[A-Za-z0-9]{48,}",
       "category": "secret"
     },
     {
@@ -150,7 +150,7 @@
     {
       "id": "xai-key",
       "description": "xAI (Grok) API Key",
-      "regex": "xai-[0-9A-Za-z_]{80}",
+      "regex": "xai-[0-9A-Za-z_]{64,}",
       "category": "secret"
     },
     {
@@ -231,7 +231,7 @@
     {
       "id": "env-assignment",
       "description": ".env style secret assignment",
-      "regex": "(?:(?:^|\\n)[ \\t-]{0,64}[\"']?[A-Za-z0-9_]{0,64}(?:SECRET|PASSWORD|PASSWD|(?<![A-Za-z])PASS(?![A-Za-z])|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY)[A-Za-z0-9_]{0,64}[\"']?[ \\t]*:|\\b[A-Za-z0-9_]{0,64}(?:SECRET|PASSWORD|PASSWD|(?<![A-Za-z])PASS(?![A-Za-z])|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY)[A-Za-z0-9_]{0,64}[ \\t]*=)[ \\t]*[\"']?(?!\\$)(?=([^\\s\"'\\[\\]{}();,<>]{8,4096}))\\1(?:(?=$|[\\s\"';,)\\]}])|(?=[^\\s\"'\\[\\]{}();,<>]))",
+      "regex": "(?:(?:^|\\n)[ \\t-]{0,64}[\"']?[A-Za-z0-9_]{0,64}(?:SECRET|PASSWORD|PASSWD|(?<![A-Za-z])PASS(?![A-Za-z])|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY)[A-Za-z0-9_]{0,64}[\"']?[ \\t]*:|\\b[A-Za-z0-9_]{0,64}(?:SECRET|PASSWORD|PASSWD|(?<![A-Za-z])PASS(?![A-Za-z])|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY)[A-Za-z0-9_]{0,64}[ \\t]*=)[ \\t]*[\"']?(?!\\$)(?=([^\\s\"'\\[\\]{}();,<>&]{8,4096}))\\1(?:(?=$|[\\s\"';,)\\]}&])|(?=[^\\s\"'\\[\\]{}();,<>&]))",
       "flags": "gi",
       "category": "secret",
       "secretGroup": 1,
@@ -240,7 +240,7 @@
     {
       "id": "connection-string",
       "description": "Database Connection String with credentials",
-      "regex": "(mongodb(?:\\+srv)?|mysql|postgres|postgresql|redis):\\/\\/[^:\\s]{1,1024}:[^@\\s]{1,1024}@",
+      "regex": "(mongodb(?:\\+srv)?|mysql|mariadb|postgres|postgresql|rediss?|amqps?|sftp|ftps?|smtps?|imaps?|ldaps?|mssql|sqlserver|clickhouse|cockroachdb|nats|kafka|neo4j(?:\\+s)?|bolt(?:\\+s)?|socks5h?):\\/\\/[^:@\\/\\s]{0,1024}:[^@\\s]{1,1024}@",
       "category": "secret"
     },
     {
@@ -286,6 +286,16 @@
       "description": "Japanese Individual Number (My Number)",
       "regex": "\\b\\d{12}\\b",
       "category": "pii",
+      "requireContext": true,
+      "contextWords": [
+        "mynumber",
+        "my number",
+        "individual number",
+        "\u30de\u30a4\u30ca\u30f3\u30d0\u30fc",
+        "\u500b\u4eba\u756a\u53f7",
+        "\u901a\u77e5\u30ab\u30fc\u30c9",
+        "\u4f4f\u6c11\u7968"
+      ],
       "validate": "mynumber-jp"
     },
     {
@@ -308,6 +318,17 @@
       "description": "German Steuer-Identifikationsnummer",
       "regex": "\\b[1-9]\\d{10}\\b",
       "category": "pii",
+      "requireContext": true,
+      "contextWords": [
+        "steuer",
+        "steuer-id",
+        "steuerid",
+        "steuernummer",
+        "idnr",
+        "identifikationsnummer",
+        "finanzamt",
+        "tin"
+      ],
       "validate": "steuer-id-de"
     },
     {
@@ -382,7 +403,35 @@
         "\uc6b0\ud3b8\ubc88\ud638",
         "cap"
       ],
-      "excludeContext": ["buffer", "bytes", "byte", "memory", "cache"]
+      "excludeContext": [
+        "buffer",
+        "bytes",
+        "byte",
+        "memory",
+        "cache",
+        "port",
+        "pid",
+        "uid",
+        "gid",
+        "size",
+        "length",
+        "limit",
+        "max",
+        "capacity",
+        "capability",
+        "capabilities",
+        "market",
+        "capex",
+        "token",
+        "tokens",
+        "cost",
+        "rate",
+        "quota",
+        "chars",
+        "lines",
+        "timeout",
+        "ms"
+      ]
     },
     {
       "id": "pii-rrn-kr",
@@ -485,19 +534,49 @@
       "regex": "\\b[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{0,4}){2,7}\\b",
       "category": "pii",
       "requireContext": true,
-      "contextWords": ["ipv6", "ip"],
+      "contextWords": [
+        "ipv6",
+        "ip",
+        "ips",
+        "ip_address",
+        "ip-address",
+        "ipaddress",
+        "ip_addr",
+        "ipaddr",
+        "server_ip",
+        "host_ip",
+        "public_ip",
+        "external_ip",
+        "remote_ip",
+        "client_ip",
+        "remote_addr",
+        "address",
+        "addr",
+        "host",
+        "hostname",
+        "server",
+        "ssh",
+        "ping",
+        "peer",
+        "endpoint",
+        "origin",
+        "forwarded",
+        "x-forwarded-for",
+        "src",
+        "dst"
+      ],
       "validate": "public-ipv6"
     },
     {
       "id": "openai-service-key",
       "description": "OpenAI Service Account / Admin Key",
-      "regex": "sk-(?:svcacct|admin)-[A-Za-z0-9_-]{20,}",
+      "regex": "sk-(?:svcacct|admin|None)-[A-Za-z0-9_-]{20,}",
       "category": "secret"
     },
     {
       "id": "azure-storage-key",
       "description": "Azure Storage Account Key",
-      "regex": "AccountKey=[A-Za-z0-9+/]{86}==",
+      "regex": "AccountKey=[A-Za-z0-9+/=]{60,}",
       "category": "secret"
     },
     {
@@ -509,7 +588,7 @@
     {
       "id": "databricks-token",
       "description": "Databricks Personal Access Token",
-      "regex": "\\bdapi[0-9a-f]{32}\\b",
+      "regex": "\\bdapi[0-9a-fA-F]{32}\\b",
       "category": "secret"
     },
     {
@@ -521,7 +600,7 @@
     {
       "id": "shopify-token",
       "description": "Shopify Access Token",
-      "regex": "\\bshp(?:at|ss|ca|pa)_[0-9a-fA-F]{32}\\b",
+      "regex": "\\bshp(?:at|ss|ca|pa)_[A-Za-z0-9]{32}\\b",
       "category": "secret"
     },
     {

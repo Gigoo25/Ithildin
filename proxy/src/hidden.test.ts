@@ -69,6 +69,17 @@ describe("reveal text", () => {
     const text = `x${tags("again")}`;
     expect(revealText(revealText(text).text).text).toBe(revealText(text).text);
   });
+
+  it("strips interspersed invisibles in ASCII tokens and scopes RTL exemption locally", () => {
+    const split = "g\u200Bh\u200Bp\u00AD_token";
+    expect(revealText(split)).toEqual({ text: "ghp_token", runs: 1 });
+    expect(revealText("a\u00AD\u00ADb").runs).toBe(1);
+    expect(revealText("a\u3164\u3164b").runs).toBe(1);
+    const farRtl = `שלום ${"x".repeat(120)} \u202Eoverride`;
+    const revealed = revealText(farRtl);
+    expect(revealed.runs).toBe(1);
+    expect(revealed.text).not.toContain("\u202E");
+  });
 });
 
 describe("reveal a request", () => {
