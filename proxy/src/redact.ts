@@ -544,8 +544,11 @@ export function requestAllowTags(
   format: Format,
   body: Record<string, unknown>,
   session?: string | null,
+  granted: readonly string[] = [],
 ): Set<string> {
   const tags = promptAllowTags(format, body, session);
+  // A route's standing grants (routes.json `allow`), only pii and secret.
+  for (const grant of granted) for (const tag of GRANT_OPENS[grant] ?? []) tags.add(tag);
   const list =
     format === "responses"
       ? typeof body.input === "string"
@@ -627,10 +630,14 @@ export function turnTags(
   body: Record<string, unknown>,
   tags: Set<string>,
   session?: string | null,
+  granted: readonly string[] = [],
 ): Array<Set<string>> | undefined {
   const list = format === "responses" ? body.input : body.messages;
   if (!Array.isArray(list) || session === null) return undefined;
+  // A route grant covers every turn, as the proxy's own text: the model on
+  // that route is trusted with all of it, not only the latest prompt.
   const kept = [...tags].filter((tag) => !CONTENT_TAGS.has(tag));
+  for (const grant of granted) kept.push(...(GRANT_OPENS[grant] ?? []));
   const grants = session ? grantsByTurn(list, session) : undefined;
   let prompt: Set<string> | undefined;
   return list.map((item, i) => {
@@ -1083,6 +1090,7 @@ export function redactRequest(
   format: Format,
   body: Record<string, unknown>,
   session?: string | null,
+  granted?: readonly string[],
 ): {
   body: Record<string, unknown>;
   hits: number;
@@ -1099,8 +1107,8 @@ export function redactRequest(
   // Before anything is redacted: what the tools really returned.
   const read = readable(format, body);
   const strays = strayStandIns(read.format, read.body);
-  const tags = requestAllowTags(read.format, read.body, session);
-  const turns = turnTags(read.format, read.body, tags, session);
+  const tags = requestAllowTags(read.format, read.body, session, granted);
+  const turns = turnTags(read.format, read.body, tags, session, granted);
   requestDirs.set(tags, requestCwd(read.format, read.body));
   const seen = seenInHistory(read.format, read.body, tags, turns);
   seen.outside ||= revealed.found.length > 0;

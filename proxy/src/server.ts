@@ -90,7 +90,14 @@ export interface Route {
   // upstream in x-headroom-base-url, which is how Headroom learns where to
   // send it. Without it the request goes straight to `upstream`.
   via?: string;
+  // Grants every request on this route holds, as if typed each prompt. Only
+  // "pii" and "secret": a model on the user's own box sees what they see,
+  // but its tool calls keep every action guard.
+  allow?: RouteGrant[];
 }
+
+export const ROUTE_GRANTS = ["pii", "secret"] as const;
+export type RouteGrant = (typeof ROUTE_GRANTS)[number];
 
 // Upstreams for the subscriptions in use. A routes file adds to the table
 // (local and LAN model servers, config/ithildin/routes.json) and can
@@ -151,6 +158,12 @@ function isHttpUrl(value: unknown): boolean {
 function routeProblem(route: Record<string, unknown>): string | undefined {
   if (!isHttpUrl(route.upstream)) return "upstream must be an http(s) URL";
   if (route.via !== undefined && !isHttpUrl(route.via)) return "via must be an http(s) URL";
+  const { allow } = route;
+  if (
+    allow !== undefined &&
+    (!Array.isArray(allow) || allow.some((g) => !(ROUTE_GRANTS as readonly unknown[]).includes(g)))
+  )
+    return `allow must list only ${ROUTE_GRANTS.join(" and ")}`;
   const { rewrite } = route;
   if (rewrite === undefined) return undefined;
   if (!isRecord(rewrite) || Object.values(rewrite).some((to) => typeof to !== "string"))
@@ -630,6 +643,7 @@ async function scanRequest(
   format: Format | undefined,
   redact: Redactors,
   session: string | null,
+  granted?: readonly string[],
 ): Promise<Scanned | Response> {
   if (request.method === "GET" || request.method === "HEAD") return unscanned();
   const encoding = (request.headers.get("content-encoding") ?? "identity").trim().toLowerCase();
@@ -649,7 +663,7 @@ async function scanRequest(
     const parsed = parseRequestObject(raw);
     if (parsed instanceof Response) return parsed;
     await redact.warm?.(parsed);
-    return redactBody(parsed, format ?? formatForBody(parsed) ?? "chat", redact, session);
+    return redactBody(parsed, format ?? formatForBody(parsed) ?? "chat", redact, session, granted);
   }
   if (raw.length > 0)
     return refuse(415, `non-JSON request body (${type || "no content-type"}) cannot be scanned`);
@@ -677,13 +691,14 @@ function redactBody(
   format: Format,
   redact: Redactors,
   session: string | null,
+  granted?: readonly string[],
 ): Scanned | Response {
   try {
     const started = performance.now();
     const activity: ActivityEvent[] = [];
     const redacted = observeActivity(
       (event) => activity.push(event),
-      () => redact.request(format, parsed, session),
+      () => redact.request(format, parsed, session, granted),
     );
     saveDecisive();
     const scanMs = Math.round(performance.now() - started);
@@ -837,7 +852,7 @@ async function forward(
   const session = sessionOf(request);
   const headers = forwardedHeaders(request);
 
-  const scanned = await scanRequest(request, format, redact, session?.id ?? null);
+  const scanned = await scanRequest(request, format, redact, session?.id ?? null, route.allow);
   if (scanned instanceof Response) return scanned;
   const { tags } = scanned;
   // Context shaping runs after redaction and after the request is recorded, so

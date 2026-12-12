@@ -592,14 +592,20 @@ Bedrock signs its body, so it cannot go through a proxy that rewrites it.
 
 The built-in routes are `anthropic`, `openai-codex` and `opencode-go`. Add
 local or LAN model servers in `~/.config/ithildin/routes.json`. A route is an
-upstream, optional path rewrites, and an optional `via`:
+upstream, optional path rewrites, an optional `via`, and an optional `allow`:
 
 ```json
 {
   "anthropic": { "upstream": "https://api.anthropic.com", "via": "http://127.0.0.1:8787" },
-  "modelbox": { "upstream": "http://gw.example.com:4000" }
+  "modelbox": { "upstream": "http://gw.example.com:4000", "allow": ["pii", "secret"] }
 }
 ```
+
+`allow` gives every request on the route `[allow-pii]` and `[allow-secrets]`,
+for a model server you run yourself: what you see is not masked from it. Only
+`pii` and `secret` are accepted. The action guards (protected config, sending
+out after a secret read, images) stay on, since the model's tool calls still
+run on this machine and can still reach the network.
 
 `via` sends the request to a proxy in front of the provider (Headroom, say)
 with the endpoint on the path and the upstream in `x-headroom-base-url`, which

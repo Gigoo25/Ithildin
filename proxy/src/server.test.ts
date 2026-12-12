@@ -1891,6 +1891,36 @@ describe("secret links and spaced paths", () => {
 });
 
 describe("routes", () => {
+  it("lets a route's allow list lift pii masking on every turn, nothing more", async () => {
+    const up = fakeUpstream(() => Response.json({ content: [] }));
+    const local = { upstream: "http://10.0.0.5:8080", allow: ["pii", "secret"] as const };
+    const routes = { ...DEFAULT_ROUTES, local: { ...local, allow: [...local.allow] } };
+    const handler = createHandler(routes, up.fetch);
+    const messages = [
+      { role: "user", content: `mail ${EMAIL}` },
+      { role: "assistant", content: "ok" },
+      { role: "user", content: `again ${EMAIL}` },
+    ];
+    await handler(post("local/v1/messages", { messages }, NAMED));
+    await handler(post("anthropic/v1/messages", { messages }, NAMED));
+    const [toLocal, toCloud] = up.seen.map((s) => JSON.stringify(s.body));
+    expect(toLocal!.match(new RegExp(EMAIL, "g"))?.length).toBe(2);
+    expect(toCloud).not.toContain(EMAIL);
+  });
+
+  it("refuses a route allow list that names more than pii and secret", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ithildin-routes-"));
+    try {
+      const file = join(dir, "routes.json");
+      writeFileSync(file, JSON.stringify({ box: { upstream: "http://10.0.0.5", allow: ["all"] } }));
+      expect(() => loadRoutes(file)).toThrow("allow must list only pii and secret");
+      writeFileSync(file, JSON.stringify({ box: { upstream: "http://10.0.0.5", allow: ["pii"] } }));
+      expect(loadRoutes(file).box!.allow).toEqual(["pii"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("adds routes from the routes file to the built-in ones", () => {
     const dir = mkdtempSync(join(tmpdir(), "ithildin-routes-"));
     try {

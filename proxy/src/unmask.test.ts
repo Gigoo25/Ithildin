@@ -120,6 +120,13 @@ describe("session state across a restart", () => {
     expect(state.images).toContainEqual(["s-keep", true]);
   });
 
+  it("keeps a route's grants to that request: pii and secret, no action guard, not saved", () => {
+    const tags = requestAllowTags("chat", typed("go"), "s-route", ["pii", "secret"]);
+    expect([...tags].sort()).toEqual(["pii", "secret"]);
+    for (const guard of ["all", "protected", "send", "images"]) expect(tags.has(guard)).toBe(false);
+    expect([...requestAllowTags("chat", typed("go"), "s-route")]).toEqual([]);
+  });
+
   it("reads them back at start, skipping what does not parse", () => {
     writeFileSync(
       sessionsFile(),
