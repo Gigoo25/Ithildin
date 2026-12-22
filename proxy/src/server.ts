@@ -45,6 +45,7 @@ import { type Retrieval, shapeRequest, shapingOn, stripThinkingOn } from "./shap
 import { configHome, NAME } from "../engine/lib/names.ts";
 import { aliasStyle } from "../engine/lib/rules.ts";
 import { type ActivityEvent, observeActivity } from "../engine/lib/activity.ts";
+import { agentOf } from "./agents.ts";
 import { DASHBOARD_CSP, DASHBOARD_HTML, DASHBOARD_PATH } from "./dashboard.ts";
 import { type Context, EventLog, kindOf, preview, shortSession } from "./events.ts";
 import { type MaskedValue, SentRequests } from "./requests.ts";
@@ -864,12 +865,12 @@ async function forward(
   if (sent instanceof Response) return sent;
   const routed = routeFor(route, name, sent.rest, sent.search, headers, format);
   if (routed instanceof Response) return routed;
-  const context = requestContext(stores, name, sent.rest, session);
+  const context = requestContext(stores, name, sent.rest, session, { format, scanned });
   const id = recordScan({ book, events, kept }, context, scanned, shaped.on, shaped);
   const stopped = watchOutgoing(events, context, scanned, sent);
   if (stopped) return stopped;
   const broke = noteBreak(stores, context, format, scanned, shaped);
-  const renamed = nameSession(names, session, scanned);
+  const renamed = nameSession(names, session, scanned, context.agent !== undefined);
   const ask = session ? titleAsk(scanned.object) : undefined;
 
   const main = isMainRequest(scanned.object);
@@ -1118,12 +1119,17 @@ function requestContext(
   route: string,
   endpoint: string,
   session: ReturnType<typeof sessionOf>,
+  { format, scanned }: { format: Format | undefined; scanned: Scanned },
 ): Context {
+  const agent = session && agentOf(format, scanned.object);
+  // Shown on the dashboard, so held to what a session's title is (nameSession).
+  if (agent && watchHits(scanned, agent.name)) agent.name = "Subagent";
   return {
     route,
     endpoint,
     session: session?.id,
     ...(session ? { sessionName: stores.names.name(session.client, session.id) } : {}),
+    ...(agent ? { agent } : {}),
     turn: ++stores.turns,
   };
 }
@@ -1496,8 +1502,10 @@ function nameSession(
   names: SessionNames,
   session: { id: string; client: string } | undefined,
   scanned: Scanned,
+  subagent: boolean,
 ): string | undefined {
-  if (!session) return undefined;
+  // A subagent's first prompt is its parent's errand, not the session's subject.
+  if (!session || subagent) return undefined;
   const renamed = renamedIn(scanned.object);
   if (renamed) {
     names.title(session.id, renamed, USER);

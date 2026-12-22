@@ -354,7 +354,7 @@ function pays(items: Sized[], step: Step, price: Price): boolean {
 // session. So a fork keeps the cutoff its parent had where it forked, the
 // same on every request it makes: shaped as the parent was, it reads that
 // history back from the parent's entries.
-function isSubagent(format: Format, body: Record<string, unknown>): boolean {
+export function isSubagent(format: Format, body: Record<string, unknown>): boolean {
   if (format !== "anthropic" || !Array.isArray(body.system)) return false;
   const text = record(body.system[0])?.text;
   return typeof text === "string" && text.includes("cc_is_subagent=true");
@@ -362,7 +362,7 @@ function isSubagent(format: Format, body: Record<string, unknown>): boolean {
 
 // Where a Claude Code fork's own conversation starts: the user turn that tells
 // it it is a fork, after the history it inherited. -1 when there is none.
-function forkedAt(list: unknown[]): number {
+export function forkedAt(list: unknown[]): number {
   return list.findIndex((item) => {
     const entry = record(item);
     if (entry?.role !== "user" || !Array.isArray(entry.content)) return false;

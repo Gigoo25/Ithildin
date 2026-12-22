@@ -263,7 +263,13 @@ export const DASHBOARD_HTML = `<!doctype html>
   .empty { color: var(--dim); padding: 24px 0; text-align: center; }
   .empty b { display: block; color: var(--silver); font-size: 15px; }
 
-  .view.on { color: var(--silver); border-color: var(--silver); }
+  /* Whose conversation: the session's own agent, or one it started. */
+  #agents { display: flex; gap: 6px; margin-top: 8px; padding: 3px; overflow-x: auto; }
+  .agent {
+    flex: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .agent:disabled { opacity: .4; cursor: default; }
+  .agent.on, .view.on { color: var(--silver); border-color: var(--silver); }
   .view:disabled { opacity: .4; cursor: default; }
   #viewer {
     flex: 1; min-height: 0; overflow: auto; margin: 0 18px 14px; padding: 10px 12px;
@@ -363,6 +369,7 @@ export const DASHBOARD_HTML = `<!doctype html>
     main { display: flex; flex-direction: column; overflow-y: auto; }
     #side { flex: none; overflow: visible; border-right: 0; }
     #grip { display: none; }
+    #sessions { max-height: 40vh; overflow-y: auto; }
     #center { flex: none; min-height: 80vh; }
   }
 </style>
@@ -416,8 +423,9 @@ export const DASHBOARD_HTML = `<!doctype html>
     <h3 id="session_title">Connecting</h3>
     <p id="session_note"></p>
     <div id="alerts"></div>
+    <div id="agents" role="group" aria-label="Agents in this session" hidden></div>
   </div>
-  <div class="find">
+  <div id="find" class="find">
     <input id="detail_search" type="search"
       placeholder="Search this conversation (Enter: next, Shift+Enter: previous)"
       aria-label="Search this conversation">
@@ -494,6 +502,8 @@ let shownId = 0;
 // The request shown instead of the session's newest: the one a leak or a
 // blocked call is in, until the reader picks a session or asks for the newest.
 let pinned = 0;
+// The subagent whose conversation is shown, or '' for the session's own.
+let agent = '';
 let view = 'chat';
 // Each session's shaping and cache figures, by the proxy's tally.
 let tallies = {};
@@ -519,7 +529,7 @@ function clock(ms) {
 }
 
 function plural(count, word) {
-  return count + ' ' + word + (count === 1 ? '' : 's');
+  return count + ' ' + word + (count === 1 ? '' : /(ch|s)$/.test(word) ? 'es' : 's');
 }
 
 // A size the reader can place: the largest unit that keeps it at least one, so a
@@ -594,6 +604,8 @@ function renderSessions() {
   sessionOrder = list.map((known) => known.id);
   const rows = list.map((known) => {
     const button = byClass('button', 'pick session' + (known.id === chosen ? ' on' : ''));
+    button.dataset.key = known.id;
+    button.setAttribute('aria-pressed', String(known.id === chosen));
     const label = byClass('span', 'label');
     const title = byClass('span', 'title', sessionLabel(known));
     title.title = sessionLabel(known);
@@ -615,11 +627,65 @@ function renderSessions() {
     button.addEventListener('click', () => choose(known.id));
     return button;
   });
-  byId('sessions').replaceChildren(...rows);
+  replaceKept(byId('sessions'), rows);
   if (rows.length === 0) byId('sessions').appendChild(byClass('p', 'count', 'None yet'));
 }
 
+// A list of buttons drawn again, with the keyboard still on the one it was on.
+function replaceKept(list, rows) {
+  const held = document.activeElement;
+  const key = held && held.parentElement === list ? held.dataset.key : undefined;
+  list.replaceChildren(...rows);
+  if (key !== undefined) rows.find((row) => row.dataset.key === key)?.focus();
+}
+
+// The session's agents, its own first and then each subagent in the order
+// first seen, so none moves out from under a click; nothing for a session
+// with none. A click shows that one's conversation, which then follows it.
+const agentPlaces = new Map();
+function renderAgents(own, sent) {
+  const agents = new Map();
+  for (const request of own)
+    if (request.agent && !agents.has(request.agent.id)) agents.set(request.agent.id, request);
+  for (const request of own.slice().reverse())
+    if (request.agent && !agentPlaces.has(request.agent.id))
+      agentPlaces.set(request.agent.id, agentPlaces.size);
+  const shown = sent && sent.agent ? sent.agent.id : '';
+  const rows = agents.size === 0 ? [] : [['', 'Main agent'],
+    ...[...agents].sort(([a], [b]) => agentPlaces.get(a) - agentPlaces.get(b))
+      .map(([id, request]) => [id, request.agent.name, request.time])]
+    .map(([id, name, time]) => {
+      const button = byClass('button', 'small agent' + (id === shown ? ' on' : ''), name);
+      button.dataset.key = id;
+      button.setAttribute('aria-pressed', String(id === shown));
+      button.title = id ? 'Subagent: ' + name + '\\nLast request ' + clock(time)
+        : 'The session\\'s own conversation';
+      button.disabled = !id && !own.some((request) => request.main && !request.agent);
+      button.addEventListener('click', () => {
+        agent = id;
+        pinned = 0;
+        shownId = 0;
+        folds.clear();
+        scrolls.clear();
+        return showSession();
+      });
+      return button;
+    });
+  byId('agents').hidden = rows.length === 0;
+  replaceKept(byId('agents'), rows);
+}
+
+// Nothing to search or mark: what the last conversation left there goes.
+function noConversation(own = []) {
+  renderAgents(own);
+  byId('find').hidden = true;
+  byId('view_note').textContent = '';
+  byId('detail_count').textContent = '';
+  byId('legend').replaceChildren();
+}
+
 function choose(id, pin = 0) {
+  agent = '';
   chosen = id;
   pinned = pin;
   shownId = 0;
@@ -845,28 +911,39 @@ async function showSession() {
   renderHead(known);
   const viewer = byId('viewer');
   if (!known) {
+    noConversation();
+    viewer.classList.remove('raw');
     viewer.replaceChildren(emptyNote());
     return;
   }
   if (known.id === OTHER) {
+    noConversation();
     renderOther();
     return;
   }
   const list = await (await fetch('${REQUESTS_PATH}', { cache: 'no-store' })).json();
   if (chosen !== known.id) return;
   if (!list.enabled) {
+    noConversation();
     viewer.classList.add('raw');
     viewer.textContent = 'Off. Set ITHILDIN_KEEP_REQUESTS to a number above 0 to keep requests.';
     return;
   }
   const own = list.requests.filter((request) => request.session === known.id);
   const sent = (pinned && own.find((request) => request.id === pinned)) ||
+    (agent && own.find((request) => request.agent && request.agent.id === agent)) ||
+    own.find((request) => request.main && !request.agent) ||
     own.find((request) => request.main) || own[0];
   if (!sent) {
+    noConversation(own);
     viewer.classList.add('raw');
     viewer.textContent = 'No request of this session is kept any more.';
     return;
   }
+  // A leak's own request may be a subagent's: 'show newest' then stays with it.
+  if (sent.id === pinned) agent = sent.agent ? sent.agent.id : '';
+  renderAgents(own, sent);
+  byId('find').hidden = false;
   if (sent.id === shownId) return;
   const selected = window.getSelection?.();
   deferred = shownId !== 0 && Boolean(selected && !selected.isCollapsed &&
@@ -1114,6 +1191,8 @@ function setStale(stale) {
 // nothing new draws nothing.
 let heardAt = 0;
 let drawn = '';
+// Set by a proxy restart: everything shown is the old one's.
+let redraw = false;
 async function poll() {
   try {
     const response = await fetch('${ACTIVITY_PATH}?since=' + since, { cache: 'no-store' });
@@ -1131,6 +1210,13 @@ async function poll() {
       folds.clear();
       scrolls.clear();
       shownId = 0;
+      pinned = 0;
+      agent = '';
+      redraw = true;
+      // The proxy restarted. What it noted before this poll was asked for from
+      // the old one's place, so it is asked for again from the start.
+      since = 0;
+      if (data.next > 0) return;
     }
     since = data.next;
     feed.unshift(...data.entries.slice().reverse());
@@ -1141,7 +1227,7 @@ async function poll() {
     lastWatch = data.watch;
     tallies = data.tallies || {};
     const said = JSON.stringify([data.stats, data.watch, data.tallies, data.sessions]);
-    const fresh = firstPoll || data.entries.length > 0 || said !== drawn;
+    const fresh = firstPoll || redraw || data.entries.length > 0 || said !== drawn;
     drawn = said;
     if (fresh) renderStats(data.stats, data.watch);
     alertTab(data.stats.leaked);
@@ -1152,9 +1238,10 @@ async function poll() {
       chosen = latest ? latest.id : sessions.has(OTHER) ? OTHER : undefined;
     }
     if (fresh) renderSessions();
-    if (firstPoll || deferred ||
+    if (firstPoll || redraw || deferred ||
       data.entries.some((entry) => (entry.session || OTHER) === chosen))
       await showSession();
+    redraw = false;
     await readThinking();
     if (!firstPoll) notifyLeaks(data.entries);
     firstPoll = false;

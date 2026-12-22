@@ -18,6 +18,7 @@
 //             each place it was found shows once, though the conversation
 //             goes out again every turn
 
+import type { Agent } from "./agents.ts";
 import { createHash } from "node:crypto";
 import { aliasKind } from "../engine/lib/aliases.ts";
 import { type ActivityEvent, REPLY_TEXT } from "../engine/lib/activity.ts";
@@ -31,6 +32,8 @@ export interface Context {
   session: string | undefined;
   // "claude 2": which session of which agent (sessions.ts).
   sessionName?: string;
+  // The subagent of the session that sent it (agents.ts).
+  agent?: Agent | undefined;
   // The request this happened in, counted by the handler: what it masked, its
   // leaks, the swaps in its reply and its kept text share it.
   turn?: number;

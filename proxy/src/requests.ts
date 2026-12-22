@@ -6,6 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { setting } from "../engine/lib/names.ts";
+import type { Agent } from "./agents.ts";
 import { type Context, shortSession } from "./events.ts";
 
 export const KEEP_DEFAULT = 20;
@@ -34,6 +35,8 @@ export interface SentSummary {
   turn?: number;
   // A turn of the conversation, not a side request (server.ts isMainRequest).
   main: boolean;
+  // The subagent that sent it; none for the session's own (agents.ts).
+  agent?: Agent;
   // Characters in the body as sent, and whether the view holds all of them.
   size: number;
   cut: boolean;
@@ -260,7 +263,7 @@ export class SentRequests {
   }
 
   record(
-    { route, endpoint, session, sessionName, turn }: Context,
+    { route, endpoint, session, sessionName, turn, agent }: Context,
     body: string,
     main = true,
     masked: MaskedValue[] = [],
@@ -278,6 +281,7 @@ export class SentRequests {
       ...(sessionName ? { sessionName } : {}),
       ...(turn ? { turn } : {}),
       main,
+      ...(agent ? { agent } : {}),
       size: body.length,
       cut,
       text,
@@ -346,14 +350,15 @@ export class SentRequests {
     return undefined;
   }
 
-  // The oldest request, unless it is its session's latest turn: each session
+  // The oldest request, unless it is its session's latest turn, a subagent's
+  // aside, which could crowd out the session's own: each session
   // keeps one to show, however busy the others are, up to SESSIONS_MAX.
   private drop(): void {
     const latest = new Set<Sent>();
     const seen = new Set<string>();
     for (let i = this.kept.length - 1; i >= 0; i--) {
       const sent = this.kept[i]!;
-      if (!sent.main || !sent.session || seen.has(sent.session)) continue;
+      if (!sent.main || sent.agent || !sent.session || seen.has(sent.session)) continue;
       seen.add(sent.session);
       if (seen.size <= SESSIONS_MAX) latest.add(sent);
     }
