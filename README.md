@@ -308,7 +308,9 @@ naming request (Claude Code and opencode make one; Pi does not), or by your
 `/rename` in Claude Code, and otherwise by its agent and number (`claude 1`,
 `opencode 2`, `pi 1`). A client that sends `x-ithildin-session` can name itself
 with `x-ithildin-client`, a short lowercase word (mini-harness sends `mini`);
-neither header is forwarded. An agent that names none still gets a name, taken from
+neither header is forwarded. A subagent shows under the session that started it,
+with a button of its own: Claude Code's are recognised, and a client with its own
+id per subagent sends `<id>;parent=<parent id>` in `x-ithildin-session`. An agent that names none still gets a name, taken from
 the first thing you asked it; a title from an agent replaces that, and your own
 name replaces both. A naming request the proxy does not recognise is logged, so
 an agent that rewords its prompt says so instead of going unnamed in silence. A

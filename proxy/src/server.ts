@@ -45,7 +45,7 @@ import { type Retrieval, shapeRequest, shapingOn, stripThinkingOn } from "./shap
 import { configHome, NAME } from "../engine/lib/names.ts";
 import { aliasStyle } from "../engine/lib/rules.ts";
 import { type ActivityEvent, observeActivity } from "../engine/lib/activity.ts";
-import { agentOf } from "./agents.ts";
+import { agentOf, childAgent } from "./agents.ts";
 import { DASHBOARD_CSP, DASHBOARD_HTML, DASHBOARD_PATH } from "./dashboard.ts";
 import { type Context, EventLog, kindOf, preview, shortSession } from "./events.ts";
 import { type MaskedValue, SentRequests } from "./requests.ts";
@@ -305,6 +305,10 @@ const SESSION_HEADERS: [string, string][] = [
   ["session_id", "codex"],
   ["session-id", "codex"],
 ];
+// Pi's subagents add whose they are to their own id: "<id>;parent=<id>". One
+// header, since Pi refuses to send a request whose header names an unset
+// variable, and a session with no parent has none to name.
+const CHILD_SESSION = /^([\w-]{1,128});parent=([\w-]{1,128})$/;
 const CLIENT_HEADER = "x-opencode-client";
 // A client that sends the proxy's own session header may name itself with
 // this one (mini-harness sends "mini"), so the dashboard calls its sessions
@@ -882,7 +886,7 @@ async function forward(
   const reached = await sendAsking(asking, fetchUpstream, routed.target, request, headers, shaped);
   // The refusal's own line names no request; this one says whose it was.
   if ("refused" in reached) {
-    const trail = cacheTrail(format, context.session, false, shaped.object ?? scanned.object);
+    const trail = cacheTrail(format, context.sender, false, shaped.object ?? scanned.object);
     log(scannedLine(name, sent.rest, reached.refused.status, scanned, shaped) + trail);
     return reached.refused;
   }
@@ -892,7 +896,7 @@ async function forward(
 
   const line =
     scannedLine(name, sent.rest, upstream.status, scanned, shaped) +
-    cacheTrail(format, context.session, asking.main, shaped.object ?? scanned.object) +
+    cacheTrail(format, context.sender, asking.main, shaped.object ?? scanned.object) +
     broke;
   const tap = (event: ActivityEvent) => events.record(context, event);
   const asked = request.method !== "GET" && request.method !== "HEAD";
@@ -1104,10 +1108,10 @@ function noteBreak(
   shaped: Forwarded,
 ): string {
   const arrived = scanned.object as Record<string, unknown> | undefined;
-  if (!format || !context.session || !isMainRequest(arrived)) return "";
+  if (!format || !context.sender || !isMainRequest(arrived)) return "";
   const raw = (scanned.raw ?? arrived) as Record<string, unknown>;
   const sent = shaped.object ?? arrived!;
-  const found = stores.prefixes.check(format, context.session, { raw, arrived: arrived!, sent });
+  const found = stores.prefixes.check(format, context.sender, { raw, arrived: arrived!, sent });
   if (!found) return "";
   stores.events.cacheBreak(context, found);
   return ` cachebreak=${found.at.replace(" ", "")}(${found.cause})`;
@@ -1118,17 +1122,22 @@ function requestContext(
   stores: Stores,
   route: string,
   endpoint: string,
-  session: ReturnType<typeof sessionOf>,
+  session: Session | undefined,
   { format, scanned }: { format: Format | undefined; scanned: Scanned },
 ): Context {
-  const agent = session && agentOf(format, scanned.object);
+  const agent = session?.parent
+    ? childAgent(session.id, scanned.object)
+    : session && agentOf(format, scanned.object);
+  // Only what is shown goes by the parent. Its allow tags are not the child's.
+  const shown = session?.parent ?? session?.id;
   // Shown on the dashboard, so held to what a session's title is (nameSession).
   if (agent && watchHits(scanned, agent.name)) agent.name = "Subagent";
   return {
     route,
     endpoint,
-    session: session?.id,
-    ...(session ? { sessionName: stores.names.name(session.client, session.id) } : {}),
+    session: shown,
+    sender: session?.id,
+    ...(session && shown ? { sessionName: stores.names.name(session.client, shown) } : {}),
     ...(agent ? { agent } : {}),
     turn: ++stores.turns,
   };
@@ -1384,14 +1393,23 @@ export function bunTooOld(version: string, min = MIN_BUN): boolean {
   return false;
 }
 
+interface Session {
+  id: string;
+  client: string;
+  // The session whose subagent this one is.
+  parent?: string;
+}
+
 // The session id, and the agent that sent it, by the header it used.
-function sessionOf(request: Request): { id: string; client: string } | undefined {
+function sessionOf(request: Request): Session | undefined {
   for (const [header, client] of SESSION_HEADERS) {
     const id = request.headers.get(header);
     if (!id) continue;
     if (header === SESSION_HEADERS[0]![0]) {
       const own = request.headers.get(OWN_CLIENT_HEADER) ?? "";
-      return { id, client: CLIENT_NAME.test(own) ? own : client };
+      const named = CLIENT_NAME.test(own) ? own : client;
+      const child = CHILD_SESSION.exec(id);
+      return child ? { id: child[1]!, client: named, parent: child[2]! } : { id, client: named };
     }
     const named = header === "x-opencode-session" ? request.headers.get(CLIENT_HEADER) : null;
     return { id, client: named === "pi" ? "pi" : client };
@@ -1616,7 +1634,7 @@ function recordScan(
   const { counts, prompts, tags, label, unguarded } = scanned;
   const trust = { ...label, unguarded: unguarded.length };
   if (counts)
-    stores.book.record(context.session, context.route, counts, prompts, tags, trust, shaping);
+    stores.book.record(context.sender, context.route, counts, prompts, tags, trust, shaping);
   let fresh = 0;
   const standIns = scanned.activity.flatMap((event) =>
     event.type === "masked" ? [event.standIn] : [],

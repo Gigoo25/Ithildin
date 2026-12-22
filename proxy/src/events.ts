@@ -29,7 +29,10 @@ export interface Context {
   route: string;
   // The path after the route, as the upstream gets it: already redacted.
   endpoint: string;
+  // The session it is shown under: a Pi subagent's is its parent's.
   session: string | undefined;
+  // The session id it was sent with, which tags, status and cache go by.
+  sender?: string | undefined;
   // "claude 2": which session of which agent (sessions.ts).
   sessionName?: string;
   // The subagent of the session that sent it (agents.ts).

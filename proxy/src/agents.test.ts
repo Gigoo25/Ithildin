@@ -70,6 +70,45 @@ describe("a session's subagents", () => {
     expect(requests.map((sent) => sent.agent?.name)).toEqual(["List the files", undefined]);
   });
 
+  it("group a Pi child under its parent, whose allow tags it does not get", async () => {
+    const seen: Headers[] = [];
+    const bodies: string[] = [];
+    const reply = async (_: string, init: RequestInit) => {
+      seen.push(new Headers(init.headers));
+      bodies.push(String(init.body));
+      return Response.json({ type: "message", content: [] });
+    };
+    const handler = createHandler(
+      { anthropic: { upstream: "https://api.example.com" } },
+      reply as unknown as typeof fetch,
+    );
+    const send = async (session: string, text: string) =>
+      (
+        await handler(
+          new Request("http://127.0.0.1/anthropic/v1/messages", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-ithildin-session": session },
+            body: JSON.stringify(body(false, [user(text)])),
+          }),
+        )
+      ).text();
+    const mail = ["wvutq", "zqxmail.com"].join("@");
+    await send("parent-1", "[allow-pii:session] Fix the redirect");
+    await send("child-22;parent=parent-1", `List the files of ${mail}`);
+    expect(bodies[1]).not.toContain(mail);
+    expect(seen[1]!.get("x-ithildin-session")).toBeNull();
+    const get = async (path: string) =>
+      (await handler(new Request(`http://127.0.0.1/dashboard/${path}`))).json();
+    const { sessions } = (await get("activity")) as { sessions: { name: string }[] };
+    expect(sessions.map((known) => known.name)).toEqual(["pi 1"]);
+    type Sent = { session: string; agent?: { name: string } };
+    const { requests } = (await get("requests")) as { requests: Sent[] };
+    expect(new Set(requests.map((sent) => sent.session)).size).toBe(1);
+    expect(requests[0]!.agent!.name).toStartWith("List the files of");
+    expect(requests[0]!.agent!.name).not.toContain(mail);
+    expect(requests[1]!.agent).toBeUndefined();
+  });
+
   it("never crowd the session's own conversation out of what is kept", () => {
     const kept = new SentRequests(2);
     const at = { route: "anthropic", endpoint: "/", session: "s1" };

@@ -1,5 +1,5 @@
-// Which of a session's agents sent a request. Subagents share their parent's
-// session id, so without this the dashboard gave the whole session the title
+// Which of a session's agents sent a request. Claude's subagents share their
+// parent's session id, so without this the dashboard gave the whole session the title
 // and the conversation of whichever of them spoke last.
 
 import { createHash } from "node:crypto";
@@ -12,6 +12,15 @@ export interface Agent {
   id: string;
   // What it was asked, masked like the request it is read from.
   name: string;
+}
+
+// A Pi subagent is a process of its own, with its own session id, and says whose
+// it is (sessionOf in server.ts).
+export function childAgent(id: string, body: unknown): Agent {
+  return {
+    id: createHash("sha1").update(id).digest("hex").slice(0, 8),
+    name: firstPrompt(body) ?? "Subagent",
+  };
 }
 
 // The subagent a redacted request comes from; undefined for the session's own.
