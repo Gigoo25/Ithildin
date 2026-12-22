@@ -32,6 +32,7 @@ import { ALIAS_LABEL } from "./aliases.ts";
 import { configFile, setting } from "./names.ts";
 import { assert } from "./assert.ts";
 import { CONTEXT_RULES } from "./context-rules.ts";
+import { isMisread } from "./misreads.ts";
 import { isLiteralCredential, isLiteralPassword } from "./context-validators.ts";
 
 export type Category = "secret" | "pii";
@@ -750,6 +751,15 @@ const CODE_ROOTS: ReadonlySet<string> = new Set([
   "hm",
   "inputs",
   "osconfig",
+  "window",
+  "settings",
+  "opts",
+  "options",
+  "cfg",
+  "ctx",
+  "props",
+  "process",
+  "xdg",
   "homeconfigurations",
   "nixosconfigurations",
 ]);
@@ -1340,6 +1350,9 @@ const LOCAL_RULES: Rule[] = [
     requireContext: true,
     // No "wire": item lists say "Electric Wire" beside 8-digit item numbers.
     contextWords: ["bank", "account", "routing", "aba", "ach", "checking", "savings"],
+    // "read savings 12345678 tokens" is a cost report.
+    // Units only: "account number read …" is a real one.
+    excludeContext: ["tokens", "bytes", "chars", "ms", "cache"],
     category: "pii",
   },
   {
@@ -2294,6 +2307,7 @@ function scanRule(rule: Rule, text: string): LocatedFinding[] {
     const following = text.slice(matchEnd, matchEnd + 64);
     const preceding = text.slice(Math.max(0, matchStart - 64), matchStart);
     if (!secretShaped(rule, secretValue, match, { preceding, following })) continue;
+    if (isMisread(rule.id, secretValue, match[0], { preceding, following })) continue;
     if (rule.entropyThreshold != null && entropy(secretValue) < rule.entropyThreshold) continue;
     if (rule.validate != null && !rule.validate(secretValue, match)) continue;
 
@@ -2579,7 +2593,7 @@ const IMPORTED_WINDOWS_MAX = 20_000;
 // Bump when detection semantics change without changing rule identity,
 // pattern, flags, or gating (a validator fix, for instance). Stale findings
 // must never hide a new detection.
-export const WINDOW_CACHE_VERSION = 2;
+export const WINDOW_CACHE_VERSION = 3;
 let rulesFingerprint: string | null = null;
 
 function categoryKey(categories: ReadonlySet<Category>): string {

@@ -41,6 +41,7 @@ import {
 } from "./lib/rules.ts";
 import { AliasBook, aliasKeyPath, isAliasValue, SESSION_KEY_SUFFIX } from "./lib/aliases.ts";
 import { assert } from "./lib/assert.ts";
+import { isCodeReference, isUnitName } from "./lib/misreads.ts";
 import { FIRST_NAMES } from "./lib/first-names.ts";
 import {
   configFile,
@@ -1543,7 +1544,8 @@ const SWAPPED_MAX = 2_000;
 const BARE_NUMBER = /^\d{1,6}$/;
 
 function tooCommon(value: string): boolean {
-  return BARE_NUMBER.test(value) || isProgramName(value) || isCodePath(value);
+  if (BARE_NUMBER.test(value) || isProgramName(value) || isCodePath(value)) return true;
+  return isUnitName(value) || isCodeReference(value);
 }
 
 export function rememberSwapped(value: string, ruleId: string): void {

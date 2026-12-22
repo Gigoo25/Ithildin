@@ -706,9 +706,15 @@ describe("values swapped into tool calls", () => {
     const key = Buffer.alloc(32, 7);
     const saved = new Recall(key);
     const attr = ["self", "home"].join(".");
-    saved.save(file, [saved.entry(attr, "pii-internal-host", 0)!]);
+    const unit = ["foo", "bar.service"].join("@");
+    saved.save(file, [
+      saved.entry(attr, "pii-internal-host", 0)!,
+      saved.entry(unit, "pii-email", 0)!,
+      saved.entry("cfg.name", "pii-labeled-user", 0)!,
+    ]);
     loadSwapped(key, file);
-    expect(redactText(`x = ${attr};`).text).toBe(`x = ${attr};`);
+    for (const text of [`x = ${attr};`, `restart ${unit}`, "user = cfg.name;"])
+      expect(redactText(text).text).toBe(text);
     clearCaches();
   });
 
