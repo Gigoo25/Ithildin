@@ -955,6 +955,7 @@ export class AliasBook {
   // known /24) can be resolved too.
   private readonly parts = new Map<string, string | null>();
   private readonly prefixes = new Map<string, string | null>();
+  private readonly prefixes6 = new Map<string, string | null>();
   // kind\0value -> stand-in, for values this process has minted.
   private readonly minted = new Map<string, string>();
   // HMAC of kind\0value -> the attempt that minted it. Saved, so a stand-in
@@ -1190,18 +1191,16 @@ export class AliasBook {
   }
 
   ipv4(value: string): string | undefined {
-    const octets = value.split(".");
-    if (
-      octets.length !== 4 ||
-      octets.some((octet) => !/^\d{1,3}$/.test(octet) || Number(octet) > 255)
-    )
-      return;
+    const read = readIpv4(value);
+    if (!read) return;
+    const { octets, separator } = read;
     // One stand-in /24 per real /24; the host octet carries no identity alone.
     const prefix = octets.slice(0, 3).map(Number).join(".");
     const slot = this.bits("ipv4", prefix, 19);
     const standInPrefix = `${240 + (slot >>> 16)}.${(slot >>> 8) & 255}.${slot & 255}`;
     remember(this.prefixes, standInPrefix, prefix);
-    return `${standInPrefix}.${Number(octets[3])}`;
+    const host = octets.slice(3).map((octet) => String(Number(octet)));
+    return [...standInPrefix.split("."), ...host].join(separator);
   }
 
   ipv6(value: string): string | undefined {
@@ -1211,6 +1210,8 @@ export class AliasBook {
     // ids embed the MAC address.
     const prefix = this.hex("ipv6-prefix", groups.slice(0, 4).join(":"), 8);
     const iid = this.hex("ipv6-iid", groups.join(":"), 16);
+    const shown = [prefix.slice(0, 4), prefix.slice(4, 8)].map((h) => h.replace(/^0+(?=.)/, ""));
+    remember(this.prefixes6, `2001:db8:${shown.join(":")}`, groups.slice(0, 4).join(":"));
     const hextets = [
       prefix.slice(0, 4),
       prefix.slice(4, 8),
@@ -1306,6 +1307,7 @@ export class AliasBook {
         out = this.label(labelForRule(ruleId, customLabel), value);
     }
     this.record(out, value, ruleId);
+    if (kind === "mac") this.recordMacTwin(value, ruleId);
     // A composite's pieces resolve on their own too (the user of an email),
     // and are known as stand-ins when sent back: an email's domain
     // (db.corp.internal) is itself a host a rule would mask again.
@@ -1319,6 +1321,39 @@ export class AliasBook {
       }
     }
     return out;
+  }
+
+  // The same MAC with the other separator, as another tool prints it.
+  private recordMacTwin(value: string, ruleId: string): void {
+    const twin = value.includes("-") ? value.replaceAll("-", ":") : value.replaceAll(":", "-");
+    const standIn = this.mac(twin);
+    if (standIn !== undefined) this.record(standIn, twin, ruleId);
+  }
+
+  // An address built on a known prefix: a /24 (whole, partial, escaped for a
+  // regex, dashed) or a /64 the model shortened with `::`.
+  private resolveAddress(standIn: string): Resolved | null | undefined {
+    const read = readIpv4(standIn);
+    if (read) {
+      const prefix = this.prefixes.get(read.octets.slice(0, 3).join("."));
+      if (typeof prefix !== "string") return prefix;
+      const value = [...prefix.split("."), ...read.octets.slice(3)].join(read.separator);
+      return { value, ruleId: "pii-swapback-ipv4" };
+    }
+    const cut = standIn.indexOf("::");
+    if (cut < 0) return;
+    const prefix = this.prefixes6.get(standIn.slice(0, cut).toLowerCase());
+    if (typeof prefix !== "string") return prefix;
+    return { value: prefix + standIn.slice(cut), ruleId: "pii-swapback-ipv6" };
+  }
+
+  private addressMatches(text: string): Array<{ text: string; start: number; end: number }> {
+    const found: Array<{ text: string; start: number; end: number }> = [];
+    for (const pattern of [STAND_IN_IPV4, STAND_IN_IPV6])
+      for (const match of text.matchAll(pattern))
+        if (this.resolve(match[0]) !== undefined)
+          found.push({ text: match[0], start: match.index, end: match.index + match[0].length });
+    return found;
   }
 
   private addWordPrefixes(text: string): void {
@@ -1429,14 +1464,8 @@ export class AliasBook {
       if (real === null) return null;
       return { value: `${user.value}@${real ?? domain}`, ruleId: "pii-swapback-email" };
     }
-    const v4 = /^(24[0-7]\.\d{1,3}\.\d{1,3})\.(\d{1,3})$/.exec(standIn);
-    if (v4) {
-      const prefix = this.prefixes.get(v4[1] ?? "");
-      if (prefix === null) return null;
-      return prefix === undefined
-        ? undefined
-        : { value: `${prefix}.${v4[2]}`, ruleId: "pii-swapback-ipv4" };
-    }
+    const address = this.resolveAddress(standIn);
+    if (address !== undefined) return address;
     const value = this.unmapParts(standIn);
     if (value === null) return null;
     return value === undefined ? undefined : { value, ruleId: "pii-swapback-host" };
@@ -1447,8 +1476,10 @@ export class AliasBook {
   // stand-ins as whole words, and names or addresses built from known parts.
   matches(text: string): Array<{ text: string; start: number; end: number }> {
     const found: Array<{ text: string; start: number; end: number }> = [];
+    // A bare /24 is left to addressMatches, which reads what follows it.
     for (const { start, end } of this.words.find(text, true))
-      found.push({ text: text.slice(start, end), start, end });
+      if (!/^24[0-7](?:\.\d{1,3}){2}$/.test(text.slice(start, end)))
+        found.push({ text: text.slice(start, end), start, end });
     // Overlaps resolve leftmost-longest in the caller, so a recased address
     // wins over the stand-in domain inside it.
     for (const { start, end } of this.recasedWords.find(text, true))
@@ -1466,15 +1497,16 @@ export class AliasBook {
       if (!/[-_.@]/.test(match[0]) || this.resolve(match[0]) === undefined) continue;
       found.push({ text: match[0], start: match.index, end: match.index + match[0].length });
     }
-    for (const match of text.matchAll(/\b24[0-7](?:\.\d{1,3}){3}\b/g)) {
-      if (this.resolve(match[0]) !== undefined)
-        found.push({ text: match[0], start: match.index, end: match.index + match[0].length });
-    }
+    const addresses = this.addressMatches(text);
+    found.push(...addresses);
     // A whole multi-part stand-in glued into a longer word: the model mangled
     // it, so none of its parts is swapped either (a lone last part came back
     // lowercased).
     const glued: Array<{ start: number; end: number }> = [];
     for (const { start, end } of this.multiPart.find(text, false)) {
+      // The stand-in ending .1 also starts .10 in its /24: a whole address of
+      // its own, not a mangled one.
+      if (addresses.some((span) => span.start <= start && span.end >= end)) continue;
       if (/[A-Za-z0-9]/.test(text[start - 1] ?? "") || /[A-Za-z0-9]/.test(text[end] ?? ""))
         glued.push({ start, end });
     }
@@ -1564,6 +1596,7 @@ export class AliasBook {
     this.valuesMemo = undefined;
     this.parts.clear();
     this.prefixes.clear();
+    this.prefixes6.clear();
     this.minted.clear();
     this.words.clear();
     this.multiPart.clear();
@@ -1602,6 +1635,9 @@ function escapeLiteral(literal: string): string {
 const MIN_RECASED = 4;
 
 function recasedForms(standIn: string): string[] {
+  // MAC and IPv6 addresses are hex: either case is the same address.
+  if (/^[0-9a-f]{1,4}(?:[:-][0-9a-f]{1,4}){5,7}$/i.test(standIn) && /^(?:02|2001)/.test(standIn))
+    return [standIn.toUpperCase(), standIn.toLowerCase()].filter((form) => form !== standIn);
   // Mail ignores case: an address in capitals is the same address.
   if (/^[^\s@]+@[^\s@]+$/.test(standIn))
     return [standIn.toUpperCase(), standIn[0]!.toUpperCase() + standIn.slice(1)];
@@ -1614,6 +1650,7 @@ function recasedForms(standIn: string): string[] {
 // The real value in the case the model gave the stand-in: AYDIN -> CLAUDE.
 function recase(value: string, standIn: string, written: string): string {
   if (written === standIn.toUpperCase()) return value.toUpperCase();
+  if (written === standIn.toLowerCase()) return value.toLowerCase();
   return value[0]!.toUpperCase() + value.slice(1);
 }
 
@@ -1693,6 +1730,34 @@ const COMPOSITE = new RegExp(
   `(?<![A-Za-z0-9_.@-])(?:${WORD}@)?${WORD}(?:\\.${WORD})*(?![A-Za-z0-9_@-]|\\.[A-Za-z0-9])`,
   "g",
 );
+
+// A stand-in IPv4 as models write it: whole, or its /24 alone before a
+// wildcard, a shell variable or a brace (`.x`, `.*`, `.$i`, `.{1,9}`), with dots
+// escaped for a regex, or dashed as in cloud hostnames. A /24 that goes on into
+// a name (`.example.com`) is someone's domain. Three dashed numbers can be a
+// date, so dashed takes all four.
+const STAND_IN_IPV4 = new RegExp(
+  String.raw`(?<![A-Za-z0-9]|\d\.)24[0-7](?:(\\{0,2}\.)\d{1,3}\1\d{1,3}` +
+    String.raw`(?:\1\d{1,3}(?![A-Za-z0-9])|` +
+    String.raw`(?![A-Za-z0-9]|\\{0,2}\.(?!x(?![\w.-]))[A-Za-z0-9]))|` +
+    String.raw`(?:-\d{1,3}){3}(?![A-Za-z0-9]))`,
+  "g",
+);
+const STAND_IN_IPV6 = new RegExp(
+  String.raw`(?<![\w:])2001:db8:[0-9a-f]{1,4}:[0-9a-f]{1,4}::` +
+    String.raw`(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,3})?(?![\w:])`,
+  "gi",
+);
+
+// Octets and what joins them: four, or the three of a /24 (never dashed).
+function readIpv4(value: string): { octets: string[]; separator: string } | undefined {
+  const separator = /^\d{1,3}(\\{0,2}\.|-)/.exec(value)?.[1];
+  if (separator === undefined) return;
+  const octets = value.split(separator);
+  if (octets.length !== 4 && (octets.length !== 3 || separator === "-")) return;
+  if (octets.some((octet) => !/^\d{1,3}$/.test(octet) || Number(octet) > 255)) return;
+  return { octets, separator };
+}
 
 function remember(map: Map<string, string | null>, standIn: string, value: string): void {
   const known = map.get(standIn);

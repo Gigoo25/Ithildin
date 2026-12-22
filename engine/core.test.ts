@@ -700,6 +700,18 @@ describe("values swapped into tool calls", () => {
     clearCaches();
   });
 
+  it("drops a code path remembered before it was turned away", () => {
+    clearCaches();
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "swapped-")), "swapped.json");
+    const key = Buffer.alloc(32, 7);
+    const saved = new Recall(key);
+    const attr = ["self", "home"].join(".");
+    saved.save(file, [saved.entry(attr, "pii-internal-host", 0)!]);
+    loadSwapped(key, file);
+    expect(redactText(`x = ${attr};`).text).toBe(`x = ${attr};`);
+    clearCaches();
+  });
+
   it("never holds a short number, and drops one remembered before", () => {
     clearCaches();
     const file = path.join(mkdtempSync(path.join(tmpdir(), "swapped-")), "swapped.json");

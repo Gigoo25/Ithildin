@@ -35,6 +35,7 @@ import {
   inventoryStandInValue,
   isPromptOnlyRule,
   GENERALIZE_PATH,
+  isCodePath,
   isProgramName,
   rulesRevision,
 } from "./lib/rules.ts";
@@ -1542,7 +1543,7 @@ const SWAPPED_MAX = 2_000;
 const BARE_NUMBER = /^\d{1,6}$/;
 
 function tooCommon(value: string): boolean {
-  return BARE_NUMBER.test(value) || isProgramName(value);
+  return BARE_NUMBER.test(value) || isProgramName(value) || isCodePath(value);
 }
 
 export function rememberSwapped(value: string, ruleId: string): void {

@@ -394,6 +394,16 @@ describe("local rule additions", () => {
     }
   });
 
+  it("does not mistake self, hm and method calls for internal hostnames", () => {
+    const hit = (text: string) => scan(text).some((f) => f.ruleId === "pii-internal-host");
+    for (const root of ["self", "hm", "this", "super", "cls", "osConfig", "inputs.self", "b"])
+      for (const suffix of ["home", "local", "internal"])
+        expect(hit(`x = ${root}.${suffix};`)).toBe(false);
+    expect(hit("book.home(value)")).toBe(false);
+    for (const host of ["hm.lan", "zqxbox.home", "web.self.internal", "zqxbox.lan(up)"])
+      expect(hit(`ping ${host}`)).toBe(true);
+  });
+
   it("does not mistake Nix attribute paths for internal hostnames", () => {
     for (const text of [
       "u.xdg.configFile",

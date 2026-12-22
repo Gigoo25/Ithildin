@@ -299,3 +299,57 @@ it("holds stand-ins back from aliased tools, dynamic indexing, models and direct
     ]);
   }
 });
+
+const swapped = (text: string, aliasBook: AliasBook) =>
+  planSwapBack("write", { content: text }, aliasBook, true).input as { content: string };
+
+it("swaps a stand-in /24 back in the forms models write it, and masks each the same", () => {
+  const aliasBook = book();
+  const real = [203, 0, 113];
+  const fake = aliasBook
+    .standIn("pii-ipv4", [...real, 1].join("."))
+    .split(".")
+    .slice(0, 3);
+  for (const form of [
+    (p: string[] | number[]) => `${p.join(".")}.1`,
+    // .1 is known, and starts .10.
+    (p: string[] | number[]) => `${p.join(".")}.10`,
+    (p: string[] | number[]) => `${p.join(".")}.0/24`,
+    (p: string[] | number[]) => `${p.join(".")}.x`,
+    (p: string[] | number[]) => `${p.join(".")}.*`,
+    (p: string[] | number[]) => `${p.join(".")}.$i`,
+    (p: string[] | number[]) => `${p.join(".")}.{1,9}`,
+    (p: string[] | number[]) => `grep '${p.join(".")}.'`,
+    (p: string[] | number[]) => `${p.join("\\.")}\\.10`,
+    (p: string[] | number[]) => `ip-${p.join("-")}-10`,
+  ]) {
+    expect(swapped(form(fake), aliasBook).content).toBe(form(real));
+    const plan = planSwapBack("write", form(fake), aliasBook, true);
+    const { value, ruleId } = plan.resolved[0]!;
+    expect(form(fake)).toContain(aliasBook.standIn(ruleId, value));
+  }
+  // A name that goes on, a longer number and a date are not the /24.
+  for (const text of [
+    `${fake.join(".")}.example.com`,
+    `1${fake.join(".")}.1`,
+    `${fake.join(".")}4567`,
+    fake.join("-"),
+  ])
+    expect(swapped(text, aliasBook).content).toBe(text);
+});
+
+it("swaps IPv6 and MAC stand-ins back in another case, separator or /64 form", () => {
+  const aliasBook = book();
+  const prefix = ["fd12", "3456", "789a", "1"].join(":");
+  const v6 = aliasBook.standIn("pii-ipv6-private", `${prefix}::42`);
+  const net = v6.split(":").slice(0, 4).join(":");
+  expect(swapped(v6.toUpperCase(), aliasBook).content).toBe(`${prefix}::42`.toUpperCase());
+  expect(swapped(`${net}::/64`, aliasBook).content).toBe(`${prefix}::/64`);
+  expect(swapped(`${net}::7`, aliasBook).content).toBe(`${prefix}::7`);
+  const octets = ["a4", "83", "e7", "12", "34", "5f"];
+  const mac = aliasBook.standIn("pii-mac", octets.join(":"));
+  expect(swapped(mac.toUpperCase(), aliasBook).content).toBe(octets.join(":").toUpperCase());
+  expect(swapped(mac.replaceAll(":", "-"), aliasBook).content).toBe(octets.join("-"));
+  const upper = aliasBook.standIn("pii-mac", ["A4", "83", "E7", "12", "34", "60"].join(":"));
+  expect(swapped(upper.toLowerCase(), aliasBook).content).toBe("a4:83:e7:12:34:60");
+});

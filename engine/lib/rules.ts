@@ -739,6 +739,37 @@ const NIX_ATTR_LABELS: ReadonlySet<string> = new Set([
   "manager",
 ]);
 
+// First labels that make it a reference in code (`self.home`, `hm.internal`).
+// Only at the front, and only before a suffix that is also a common attribute
+// name: `hm.lan` and `web.self.internal` can be hosts.
+const CODE_ROOTS: ReadonlySet<string> = new Set([
+  "self",
+  "this",
+  "super",
+  "cls",
+  "hm",
+  "inputs",
+  "osconfig",
+  "homeconfigurations",
+  "nixosconfigurations",
+]);
+const ATTR_SUFFIX = /\.(?:home|local|internal)$/i;
+
+// Exported for the swap memory: a path masked before this was turned away is
+// remembered across restarts, and would be masked from there. One letter is a
+// variable (`b.home`), and names no one.
+export function isCodePath(value: string): boolean {
+  if (!ATTR_SUFFIX.test(value)) return false;
+  const labels = value.toLowerCase().split(".");
+  return CODE_ROOTS.has(labels[0]!) || (labels.length === 2 && /^[a-z]$/.test(labels[0]!));
+}
+
+// `book.home(value)`: a method call, whatever the object is called.
+function isMethodCall(value: string, match: RegExpMatchArray | undefined): boolean {
+  if (!match?.input || match.index == null || !ATTR_SUFFIX.test(value)) return false;
+  return match.input[match.index + match[0].length] === "(";
+}
+
 // Type names that follow a label in annotations (`host: string`,
 // `user: str`), which the labeled host/username rules would otherwise take
 // for values.
@@ -1238,7 +1269,8 @@ const LOCAL_RULES: Rule[] = [
         String.raw`sh|xml|lock)\b)`,
       "gi",
     ),
-    validate: (value: string) => {
+    validate: (value: string, match?: RegExpMatchArray) => {
+      if (isCodePath(value) || isMethodCall(value, match)) return false;
       // Nix attribute paths wear the same shape (config.home, env.local):
       // refuse matches built from Nix-ecosystem labels.
       const labels = value.toLowerCase().split(".");
