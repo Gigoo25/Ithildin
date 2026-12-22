@@ -39,6 +39,9 @@ describe("cache prices", () => {
 
   it("takes a model's maker's price on a route the table does not know", () => {
     expect(cachePrices("claude-opus-5-5", "litellm-lan").read).toBe(0.05);
+    for (const model of ["claude-opus-5-6", "claude-sonnet-5-6", "gpt-6.3-astra"])
+      expect(cachePrices(model, "my-route")).toEqual({ read: 0.05, write: 1.25 });
+    expect(cachePrices("gpt-6.3-astra", "openai-codex").read).toBe(0.05);
     expect(cachePrices("gpt-6-luna")).toEqual({ read: 0.1, write: 1.25 });
     const log = spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
@@ -66,6 +69,24 @@ describe("cache prices", () => {
       // The proxy's own self-test: priced the same, but nothing to warn about.
       expect(cachePrices("selftest", "anthropic")).toEqual(cautious);
       expect(log.mock.calls).toHaveLength(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("is as cautious with a maker's new model on a route the table does not know", () => {
+    const log = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const [model, maker] of [
+        ["claude-opus-99", "anthropic"],
+        ["gpt-99-astra", "openai"],
+        ["gemini-99-pro", "google"],
+      ] as const) {
+        const reads = Object.values(CACHE_PRICES[maker]!).map(([read]) => read);
+        expect(cachePrices(model, "my-route").read).toBe(Math.min(...reads));
+        expect(String(log.mock.calls.at(-1)![0])).toContain(`${model} on my-route`);
+      }
+      expect(log).toHaveBeenCalledTimes(3);
     } finally {
       log.mockRestore();
     }
