@@ -1220,10 +1220,10 @@ const LOCAL_RULES: Rule[] = [
     id: "pii-home-user",
     description: "Username in home-directory path (generic)",
     // Three characters at least, as in pii-user-at-host. Windows paths come
-    // with one backslash or, inside JSON, two. The shared profiles every
+    // with one backslash, doubled for each JSON string around them. The shared profiles every
     // machine has (Public, Shared, Default) name no one.
     regex: new RegExp(
-      String.raw`(?:\/(?:home|Users)\/|\b[A-Z]:\\{1,2}Users\\{1,2})` +
+      String.raw`(?:\/(?:home|Users)\/|\b[A-Z]:\\{1,8}Users\\{1,8})` +
         String.raw`(?!(?:Public|Shared|Default|All Users)\b)([a-z_][a-z0-9_-]{2,30})`,
       "gi",
     ),

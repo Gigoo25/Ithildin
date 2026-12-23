@@ -888,6 +888,18 @@ function rememberSecrets(findings: ReadonlyArray<Omit<LocatedFinding, "start" | 
   }
 }
 
+// A rule can match part of a stand-in (`tag@host` in `name+tag@host`), and
+// masking that part made a value no one could swap back. A stand-in holds
+// nothing real, so personal data found strictly inside one is not a finding.
+function outsideStandIns(text: string): (finding: LocatedFinding) => boolean {
+  let spans: Range[] | undefined;
+  return (finding) => {
+    if (finding.category !== "pii") return true;
+    spans ??= aliases().exactSpans(text);
+    return !spans.some((span) => span.start <= finding.start && span.end >= finding.end);
+  };
+}
+
 function redactWhole(source: string, allowTags: Set<string>): { text: string; hits: number } {
   const pre = redactPrePasses(source, allowTags);
   const text = pre.text;
@@ -916,7 +928,8 @@ function redactWhole(source: string, allowTags: Set<string>): { text: string; hi
     boilerplate.some((span) => finding.start >= span.start && finding.end <= span.end);
   const findings = (applyAllowTags([...allowed, ...extra], allowTags) as LocatedFinding[])
     .filter((finding) => !insideBoilerplate(finding))
-    .filter((finding) => scanningUserText || !isPromptOnlyRule(finding.ruleId));
+    .filter((finding) => scanningUserText || !isPromptOnlyRule(finding.ruleId))
+    .filter(outsideStandIns(text));
   const uniqueFindings = dedupeFindings(findings);
   rememberSecrets(uniqueFindings);
   collectSpans(text, findings);

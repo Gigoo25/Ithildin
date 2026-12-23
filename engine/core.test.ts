@@ -216,6 +216,21 @@ describe("redactValue", () => {
     for (const plain of [999999, 4532015.5, 1e21]) expect(redactValue(plain, NONE).hits).toBe(0);
   });
 
+  it("leaves a stand-in alone however often it is sent back", () => {
+    const address = ["zqxwren+vkqa", "zqxkrell.co.uk"].join("@");
+    const line = `- **mail ${address} now**, \`mail ${address} now\``;
+    const once = redactText(line, NONE).text;
+    expect(once).not.toContain(address);
+    expect(redactText(once, NONE).text).toBe(once);
+  });
+
+  it("masks a Windows home directory however often its backslashes are doubled", () => {
+    for (const slash of ["\\", "\\\\", "\\".repeat(4), "\\".repeat(8)]) {
+      const path = ["C:", "Users", "zqxwren", "x.txt"].join(slash);
+      expect(redactText(path, NONE).text).not.toContain("zqxwren");
+    }
+  });
+
   it("reads a field's name as the label of the bare digits in it", () => {
     const ssn = 440271986;
     redactText(`ssn: ${ssn}`, NONE);

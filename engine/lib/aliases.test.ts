@@ -371,3 +371,39 @@ it("pulls stream hold cut back when buffered text ends with a multi-word stand-i
   expect(b.standIn("pii-us-aba-routing", "021000021")).not.toBe("021000021");
   expect(b.standIn("pii-uk-nhs", "9434765919")).not.toBe("9434765919");
 });
+
+// One stand-in for both spellings gave the second back as the first.
+it("gives each spelling of a value its own stand-in, and each comes back exactly", () => {
+  for (const [rule, ...spellings] of [
+    ["pii-home-user", "Zqxandra", "zqxandra", "ZQXANDRA"],
+    ["pii-inventory-runtime-host", "ZQXLAB-KWVRT7", "zqxlab-kwvrt7"],
+    ["pii-email", "Zqx.Vey@Zqxcorp.com", "zqx.vey@zqxcorp.com"],
+    ["pii-ipv6-private", "fd12:3456:789a:1::42", "FD12:3456:789A:1::42"],
+    ["pii-ipv6-private", "fd12:3456:789a:1::42", "fd12:3456:789a:1:0:0:0:42"],
+  ] as const) {
+    const b = book();
+    const standIns = spellings.map((value) => b.standIn(rule, value));
+    expect(new Set(standIns).size).toBe(spellings.length);
+    expect(standIns.map((standIn) => b.resolve(standIn)?.value)).toEqual([...spellings]);
+  }
+});
+
+it("never cuts a streamed reply inside a stand-in whose last word starts another", () => {
+  const b = book();
+  const names = ["Zqa", "Zqe", "Zqi", "Zqo", "Zqu", "Vey", "Wox", "Kij"].flatMap((first) =>
+    ["Okaz", "Lindz", "Mbez", "Ferrz", "Halvz", "Tregz"].map((last) => `${first} ${last}`),
+  );
+  const standIns = names.map((name) => b.standIn("pii-gazetteer-name", name));
+  // The shape that broke: a stand-in starting with another's last word.
+  const last = standIns[0]!.split(" ")[1]!;
+  (b as unknown as { record(s: string, v: string, r: string): void }).record(
+    `${last} Zqxend`,
+    "Zqxother Name",
+    "pii-gazetteer-name",
+  );
+  for (const standIn of standIns) {
+    const held = `Dear ${standIn} `;
+    expect([5, held.length]).toContain(b.holdPrefixStart(held, held.length));
+  }
+  expect(b.holdPrefixStart(`Dear ${standIns[0]} `, `Dear ${standIns[0]} `.length)).toBe(5);
+});

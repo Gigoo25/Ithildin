@@ -942,6 +942,26 @@ function caseLike(word: string, model: string): string {
   return word;
 }
 
+// A stand-in minted for the lower-cased value, in the case of the value itself.
+// Without it `Dario` and `dario` in one conversation shared a stand-in, and the
+// second came back spelled as the first. A part whose stand-in has another
+// length (a short one is padded) takes capitals only when it is all capitals.
+function casedLike(standIn: string, value: string): string {
+  if (value === value.toLowerCase()) return standIn;
+  const parts = value.split(/([-_.])/);
+  const out = standIn.split(/([-_.])/);
+  if (out.length !== parts.length) return standIn;
+  return out
+    .map((part, index) => {
+      const model = parts[index]!;
+      if (model === model.toLowerCase()) return part;
+      if (model === model.toUpperCase()) return part.toUpperCase();
+      if (model.length !== part.length) return part;
+      return [...part].map((c, i) => (/[A-Z]/.test(model[i]!) ? c.toUpperCase() : c)).join("");
+    })
+    .join("");
+}
+
 let NAMES: string[] | undefined;
 
 export class AliasBook {
@@ -1168,26 +1188,29 @@ export class AliasBook {
   host(value: string): string {
     const lower = value.toLowerCase().replace(/\.$/, "");
     const aliased = this.domain(lower);
-    if (aliased !== lower) return aliased;
+    if (aliased !== lower) return casedLike(aliased, value);
     // Only role words (home.lan): the first label hides the name.
     const [first = "", ...rest] = lower.split(".");
-    return [this.dnsLabel(first, true), ...rest].join(".");
+    return casedLike([this.dnsLabel(first, true), ...rest].join("."), value);
   }
 
   user(value: string): string {
     const lower = value.toLowerCase();
-    return this.mint(
+    const standIn = this.mint(
       "user",
       lower,
       (attempt) => this.lookalike("user", lower, attempt),
       () => `user-${this.hex("user", lower)}`,
     );
+    return casedLike(standIn, value);
   }
 
   email(value: string): string {
     const at = value.lastIndexOf("@");
     if (at <= 0) return this.label("email", value);
-    return `${this.user(value.slice(0, at))}@${this.domain(value.slice(at + 1).toLowerCase())}`;
+    const domain = value.slice(at + 1);
+    const standIn = casedLike(this.domain(domain.toLowerCase()), domain);
+    return `${this.user(value.slice(0, at))}@${standIn}`;
   }
 
   ipv4(value: string): string | undefined {
@@ -1209,7 +1232,11 @@ export class AliasBook {
     // One stand-in /64 per real /64. The interface id is hashed too: EUI-64
     // ids embed the MAC address.
     const prefix = this.hex("ipv6-prefix", groups.slice(0, 4).join(":"), 8);
-    const iid = this.hex("ipv6-iid", groups.join(":"), 16);
+    // The same address written another way (`1:0:0:0:42` for `1::42`) has its
+    // own: sharing one, neither spelling could be given back.
+    const lower = value.toLowerCase();
+    const spelled = lower === shortIpv6(groups) ? groups.join(":") : `as ${lower}`;
+    const iid = this.hex("ipv6-iid", spelled, 16);
     const shown = [prefix.slice(0, 4), prefix.slice(4, 8)].map((h) => h.replace(/^0+(?=.)/, ""));
     remember(this.prefixes6, `2001:db8:${shown.join(":")}`, groups.slice(0, 4).join(":"));
     const hextets = [
@@ -1220,7 +1247,8 @@ export class AliasBook {
       iid.slice(8, 12),
       iid.slice(12, 16),
     ];
-    return `2001:db8:${hextets.map((hextet) => hextet.replace(/^0+(?=.)/, "")).join(":")}`;
+    const out = `2001:db8:${hextets.map((hextet) => hextet.replace(/^0+(?=.)/, "")).join(":")}`;
+    return /[A-F]/.test(value) && value === value.toUpperCase() ? out.toUpperCase() : out;
   }
 
   mac(value: string): string | undefined {
@@ -1315,7 +1343,7 @@ export class AliasBook {
       const at = value.lastIndexOf("@");
       if (at > 0) {
         this.record(this.user(value.slice(0, at)), value.slice(0, at), "pii-swapback-user");
-        const host = value.slice(at + 1).toLowerCase();
+        const host = value.slice(at + 1);
         const standIn = out.slice(out.lastIndexOf("@") + 1);
         if (standIn !== host) this.record(standIn, host, "pii-swapback-host");
       }
@@ -1401,9 +1429,21 @@ export class AliasBook {
     const floor = Math.max(0, end - this.maxWordPrefix);
     for (let start = floor; start < end; start++) {
       if (start > 0 && WORD_CHAR.test(text[start - 1]!)) continue;
-      if (this.wordPrefixes.has(text.slice(start, end))) return start;
+      if (this.wordPrefixes.has(text.slice(start, end))) return this.beforeWhole(text, start);
     }
     return cut;
+  }
+
+  // A cut moved off a whole stand-in it would split: the last word of one
+  // ("Ines Malik") can start another ("Malik Wren"), and cut between its words
+  // neither half swapped back.
+  private beforeWhole(text: string, cut: number): number {
+    const spans = [...this.words.find(text, true), ...this.recasedWords.find(text, true)];
+    for (let at = cut; ;) {
+      const split = spans.find((span) => span.start < at && span.end > at);
+      if (!split) return at;
+      at = split.start;
+    }
   }
 
   // Real value behind a stand-in this process minted, undefined when unknown,
@@ -1525,6 +1565,13 @@ export class AliasBook {
     // that keeps them) is deliberate, not reworded.
     const found = [...text.matchAll(this.mangledPattern)].map((match) => match[0]);
     return [...new Set(found.filter((token) => !this.reverse.has(token)))];
+  }
+
+  // Where whole stand-ins lie in `text`, exactly as minted.
+  exactSpans(text: string): Array<{ start: number; end: number }> {
+    return [...this.words.find(text, true)].filter(({ start, end }) =>
+      this.reverse.has(text.slice(start, end)),
+    );
   }
 
   isStandIn(text: string): boolean {
@@ -1757,6 +1804,18 @@ function readIpv4(value: string): { octets: string[]; separator: string } | unde
   if (octets.length !== 4 && (octets.length !== 3 || separator === "-")) return;
   if (octets.some((octet) => !/^\d{1,3}$/.test(octet) || Number(octet) > 255)) return;
   return { octets, separator };
+}
+
+// The usual short spelling (RFC 5952): the longest run of zero groups as `::`.
+function shortIpv6(groups: readonly string[]): string {
+  let best = { at: -1, length: 1 };
+  for (let at = 0; at < 8; at++) {
+    let length = 0;
+    while (groups[at + length] === "0") length++;
+    if (length > best.length) best = { at, length };
+  }
+  if (best.at < 0) return groups.join(":");
+  return `${groups.slice(0, best.at).join(":")}::${groups.slice(best.at + best.length).join(":")}`;
 }
 
 function remember(map: Map<string, string | null>, standIn: string, value: string): void {
