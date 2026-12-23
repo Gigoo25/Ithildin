@@ -285,16 +285,60 @@ export const CONTEXT_RULES: RuleConfig[] = [
   // The same inside a string that is itself quoted, as code in a JSON tool call
   // is: `api_key=\"…\"`, `{\"password\": \"…\"}`. The backslash stood between the
   // key and the quote, and every rule above stopped at it.
+  // A value that starts with a comma or a plus is code joining strings around a
+  // variable: `"api_key=\\"",apiKey,"\\""`.
   {
     id: "credential-escaped-assignment",
     description: "Escaped quoted literal assigned to a credential-named key",
     regex:
       String.raw`(?<![\w.$-])` +
       CREDENTIAL_KEY +
-      String.raw`(?:\\{0,7}["'])?\]?[ \t]*(?::|=>|=)[ \t]*(\\{1,7}["'])([^"'\\\r\n]{1,256})\1`,
+      String.raw`(?:\\{0,7}["'])?\]?[ \t]*(?::|=>|=)[ \t]*` +
+      String.raw`(\\{1,7}["'])["']?(?![\s,+.&])([^"'\\\r\n]{1,256})["']?\1`,
     flags: "gi",
     secretGroup: 2,
     validate: "literal-credential",
+    category: "secret",
+  },
+  // A label and its value with no `:` or `=` between them, as people write one:
+  // `token …`, `the secret is …`, `secret 40 41 "…"` in a table. Ordinary words
+  // follow these labels far more often, so only a random-looking value counts.
+  {
+    id: "credential-spoken-label",
+    description: "Random-looking value after a credential word",
+    regex:
+      String.raw`(?<![\w-])(?:api[ _-]?key|secret|token|password|passwd)` +
+      String.raw`(?:[ \t]+(?:is|was|\d{1,4})){0,3}[ \t]+["'\x60]?` +
+      String.raw`([A-Za-z0-9+/_-]{24,256}={0,2})(?![\w+/=.-]*[\w+/=-])`,
+    flags: "gi",
+    secretGroup: 1,
+    entropyThreshold: 4,
+    validate: "random-credential",
+    category: "secret",
+  },
+  // A hex token after its label inside a sentence. At the start of a line
+  // env-assignment has it, and the entropy rules leave hex alone as a digest.
+  {
+    id: "credential-labelled-hex",
+    description: "Hex value assigned to a token, secret or API key",
+    regex:
+      String.raw`(?<![\w-])(?:api[ _-]?key|secret|token)["']?[ \t]*[:=][ \t]*["'\x60]?` +
+      String.raw`([0-9a-f]{32,128})(?![\w-])`,
+    flags: "gi",
+    secretGroup: 1,
+    entropyThreshold: 3,
+    category: "secret",
+  },
+  // Any scheme: `proxy://user:…@host`. The rules for http and databases name theirs.
+  {
+    id: "url-scheme-password",
+    description: "Password embedded in a URL of any scheme",
+    regex:
+      String.raw`(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{1,20}://[A-Za-z0-9._~%+-]{1,64}:` +
+      String.raw`([^@/\s"'\x60<>]{3,256})@[A-Za-z0-9[]`,
+    flags: "gi",
+    secretGroup: 1,
+    validate: "literal-password",
     category: "secret",
   },
   // The same in a dotenv or shell line, unquoted. Upper-case keys only, the

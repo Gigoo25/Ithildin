@@ -411,6 +411,7 @@ describe("contextual built-in rules", () => {
       `"use \`api_key=\\"${value}\\"\` in"`,
       `"{\\"password\\": \\"${value}\\"}"`,
       `api_key=\\\\\\"${value}\\\\\\"`,
+      `api_key=\\""${value}"\\"`,
     ])
       detects("credential-escaped-assignment", text, value);
     detects("password-assignment", `{"text":"password: ${value}","n":1}`, value);
@@ -419,8 +420,41 @@ describe("contextual built-in rules", () => {
       '"{\\"token\\": \\"string\\"}"',
       '"api_key=\\"${API_KEY}\\""',
       '"max_tokens: \\"4096\\""',
+      'print("api_key=\\"",someValue,"\\"")',
+      'print("api_key=\\""+someValue+"\\"")',
     ])
       expect(values(text, "credential-escaped-assignment")).toEqual([]);
+  });
+
+  it("detects a random-looking value after a credential word alone", () => {
+    const value = ["kT7mWq2ZrB9xLc4V", "nH6pJd3SfG8sYtE5"].join("");
+    for (const text of [
+      `["x", "secret ${value} here"]`,
+      `the token is ${value}.`,
+      `secret 40 41 "${value}"`,
+    ])
+      detects("credential-spoken-label", text, value);
+    for (const text of [
+      "token RedactionProxyRequestHandler2Factory next",
+      "secret src/components/TokenRefresh2/handler-index",
+      "token 3f9c1d7e2b8405fa3f9c1d7e2b8405fa3f9c1d7e",
+      "password requirements-documentation-2024-overview",
+    ])
+      expect(values(text, "credential-spoken-label")).toEqual([]);
+  });
+
+  it("detects a hex token after its label mid-sentence", () => {
+    const hex = "3f9c1d7e2b8405fa".repeat(4);
+    detects("credential-labelled-hex", `it is. token: ${hex} - new`, hex);
+    for (const text of [`commit: ${hex}`, `token_hash: ${hex}`, `sha256 ${hex}`])
+      expect(values(text, "credential-labelled-hex")).toEqual([]);
+  });
+
+  it("detects a password in a URL of any scheme", () => {
+    const value = ["k7mwq2", "zrb9xc4v"].join("");
+    detects("url-scheme-password", `proxy://admin:${value}@db.example.com/x`, value);
+    for (const text of ["proxy://admin:${PASS}@host", "proxy://host:8080/a@b", "x://u:password@h"])
+      expect(values(text, "url-scheme-password")).toEqual([]);
   });
 
   it("reads a label glued to the JSON around it", () => {

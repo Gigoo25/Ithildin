@@ -1,4 +1,4 @@
-import { isNotSecretShaped, isPlaceholder } from "./shapes.ts";
+import { isNotSecretShaped, isPlaceholder, readsAsWords } from "./shapes.ts";
 
 // These rules name the field directly. Unlike an entropy heuristic, a literal
 // password field can hold a short word or a PIN. References still hold nothing.
@@ -30,6 +30,19 @@ export function isLiteralCredential(value: string): boolean {
     isLiteralPassword(value) &&
     !/\s|%[sd]|\{\}/.test(value) &&
     !/^(?:[a-z]+|[A-Z][a-z]+|[A-Z]+)$/.test(value)
+  );
+}
+
+// Nothing but a word stands in front of this one, so the value itself has to
+// look drawn at random: both cases, a digit, and no run of words, which is what
+// a path, a branch or a camelCase name after "token" is made of.
+export function isRandomCredential(value: string): boolean {
+  return (
+    /[a-z]/.test(value) &&
+    /[A-Z]/.test(value) &&
+    /\d/.test(value) &&
+    !/^\//.test(value) &&
+    !readsAsWords(value)
   );
 }
 

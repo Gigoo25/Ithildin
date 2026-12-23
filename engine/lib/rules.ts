@@ -1970,6 +1970,7 @@ const BUILTIN_PREFILTERS: Readonly<Record<string, readonly string[]>> = {
   "totp-uri": ["otpauth://"],
   "basic-auth-header": ["basic"],
   "url-basic-auth": ["://"],
+  "url-scheme-password": ["://"],
   "connection-string": ["://"],
   "pii-postal-jp": ["\u3012"],
   "pii-11070-identifier": ["11070"],
