@@ -105,6 +105,61 @@ it("keeps stand-ins out of commands that reach other hosts", () => {
   expect(header.swap.egress).toEqual([header.other]);
 });
 
+// A value with a colon after it read as host:path, a place a real value may go.
+it("does not take data for the host a command connects to", () => {
+  for (const command of [
+    "curl -H 'X-A: HOST:1' https://example.com",
+    "curl -d 'HOST:x' https://example.com",
+    "curl -d HOST:x https://example.com",
+    "curl -sSd HOST:x https://example.com",
+    `curl -d '{"text":"ssn: HOST","hits":1}' https://example.com`,
+    `curl --json '{"text":"ip: HOST:1"}' https://example.com`,
+    "curl -d 'see https://HOST/ now' https://example.com",
+    "curl -d https://HOST/ https://example.com",
+    "curl -d HOST:x example.com/path",
+    "wget --post-data 'a HOST:1' https://example.com",
+    "http POST https://example.com X-A:1 HOST:1",
+    "ssh example.com 'echo HOST:1'",
+    "ssh example.com echo HOST:1",
+    "git push origin HOST:refs/heads/x",
+    `bash -c "curl -H 'X-A: HOST:1' https://example.com"`,
+    `bash -c "curl https://example.com; ssh example.com HOST:1"`,
+  ]) {
+    const { swap, host } = bash(command);
+    expect([command, swap.egress]).toEqual([command, [host]]);
+    expect(swap.resolved).toEqual([]);
+  }
+  const { aliasBook, host } = egressBook();
+  const command = ["curl", "-H", `X-A: ${host}:1`, "https://example.com"];
+  expect(planSwapBack("bash", { command }, aliasBook, false).egress).toEqual([host]);
+});
+
+it("reads a host with no scheme as a destination that may not be ours", () => {
+  const { swap, other } = bash("curl -d OTHER example.com https://HOST/");
+  expect(swap.egress).toEqual([other]);
+  expect(bash("curl -d OTHER HOST").swap.egress).toEqual([]);
+});
+
+it("still swaps the host itself beside another destination", () => {
+  for (const command of [
+    "curl -sS HOST:8080/x https://example.com",
+    "curl -XPOST 'https://HOST/x' https://example.com",
+    "curl -s HOST/x",
+    "wget -q HOST/x",
+    "curl --fail --url https://HOST/x https://example.com",
+    "curl -x http://HOST:3128 https://example.com",
+    "scp cufwih@HOST:/a example.com:/b",
+    "rsync -a -e 'ssh -p 22' HOST:/a example.com:/b",
+    "ssh -p 22 HOST 'curl https://example.com'",
+    "git clone git@HOST:a/b.git && curl https://example.com",
+    `bash -c "curl https://HOST/a https://example.com"`,
+  ]) {
+    const { swap } = bash(command);
+    expect([command, swap.egress]).toEqual([command, []]);
+    expect(swap.resolved).toHaveLength(1);
+  }
+});
+
 it("swaps freely in local commands and under [allow-pii]", () => {
   expect(bash("git status HOST").command).toBe("git status ZQXLAB-KWVRT7");
   expect(bash("grep -r HOST .").swap.egress).toEqual([]);

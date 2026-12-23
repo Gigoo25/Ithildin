@@ -197,15 +197,19 @@ function clientIndex(words: string[]): number | undefined {
   return undefined;
 }
 
-// Character ranges of network destinations in a Bash command: URL hosts,
-// user@host / host:path arguments, and the host argument of ssh-like and
-// nc-like clients. Undefined when the command does not talk to the network.
-function destinations(command: string): Array<{ start: number; end: number }> | undefined {
-  const masked = maskQuotes(command);
-  const segments = [...masked.matchAll(/[^|;&\n]+/g)];
-  let network = false;
-  const ranges: Array<{ start: number; end: number }> = [];
-  for (const segment of segments) {
+interface ClientCall {
+  program: string;
+  // The segment the client runs in, its words, and the client's place in them.
+  text: string;
+  start: number;
+  words: Array<{ text: string; start: number }>;
+  at: number;
+}
+
+// Each network client a Bash command runs (git only when it reaches a remote).
+function clientCalls(command: string): ClientCall[] {
+  const calls: ClientCall[] = [];
+  for (const segment of maskQuotes(command).matchAll(/[^|;&\n]+/g)) {
     const text = command.slice(segment.index, segment.index + segment[0].length);
     const words = [...text.matchAll(/\S+/g)].map((word) => ({
       text: word[0],
@@ -216,16 +220,29 @@ function destinations(command: string): Array<{ start: number; end: number }> | 
     const program = clientName(words[i]!.text);
     if (program === "git" && !gitReachesRemote(words.slice(i + 1).map((word) => word.text)))
       continue;
-    network = true;
-    for (const url of text.matchAll(
-      /[a-z][a-z0-9+.-]*:\/\/(?:[^@\s/]*@)?(\[[^\]\s]+\]|[^/:\s?#'"]+)/gi,
-    )) {
+    calls.push({ program, text, start: segment.index, words, at: i });
+  }
+  return calls;
+}
+
+const URL_HOST = /[a-z][a-z0-9+.-]*:\/\/(?:[^@\s/]*@)?(\[[^\]\s]+\]|[^/:\s?#'"]+)/gi;
+
+// Character ranges of everything in a Bash command that could be a network
+// destination: URL hosts, user@host / host:path arguments, and the host
+// argument of ssh-like and nc-like clients. Read loosely, since one that is not
+// ours makes the command external; connectionHosts says which may hold a real
+// value. Undefined when the command does not talk to the network.
+function destinations(command: string): Array<{ start: number; end: number }> | undefined {
+  const calls = clientCalls(command);
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const { program, text, start: from, words, at } of calls) {
+    for (const url of text.matchAll(URL_HOST)) {
       const host = url[1] ?? "";
-      const start = segment.index + url.index + url[0].length - host.length;
+      const start = from + url.index + url[0].length - host.length;
       ranges.push({ start, end: start + host.length });
     }
     let hostTaken = false;
-    for (let j = i + 1; j < words.length; j++) {
+    for (let j = at + 1; j < words.length; j++) {
       const word = words[j]!;
       if (OPTION_VALUES.has(word.text)) {
         j++;
@@ -244,7 +261,125 @@ function destinations(command: string): Array<{ start: number; end: number }> | 
       }
     }
   }
-  return network ? ranges : undefined;
+  return calls.length > 0 ? ranges : undefined;
+}
+
+// Options of the URL clients that take no value. Any other option is read as
+// taking the next word, so data is never read as a host; a flag missing here
+// costs a refused call, not a leak.
+interface UrlClient {
+  flags: string;
+  long: Set<string>;
+}
+const longFlags = (names: string) => new Set(names.split(" ").map((name) => `--${name}`));
+const CURL: UrlClient = {
+  flags: "#0123456BGIJLMNORSafgijklnpqsv",
+  long: longFlags(
+    "silent show-error location location-trusted fail fail-with-body fail-early insecure " +
+      "verbose include head get compressed globoff http1.0 http1.1 http2 http2-prior-knowledge " +
+      "http3 ipv4 ipv6 no-buffer progress-bar no-progress-meter remote-name remote-name-all " +
+      "remote-header-name remote-time create-dirs parallel junk-session-cookies anyauth basic " +
+      "digest negotiate ntlm tcp-nodelay path-as-is raw netrc netrc-optional ssl ssl-reqd " +
+      "tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 retry-all-errors retry-connrefused append " +
+      "next disable",
+  ),
+};
+const WGET: UrlClient = {
+  flags: "46ESFHKLNbcdhkmnpqrvx",
+  long: longFlags(
+    "quiet verbose no-verbose continue timestamping recursive mirror page-requisites " +
+      "convert-links no-parent no-clobber no-check-certificate content-disposition " +
+      "server-response spider show-progress inet4-only inet6-only no-proxy no-cookies " +
+      "trust-server-names no-directories no-host-directories force-directories",
+  ),
+};
+const HTTPIE: UrlClient = {
+  flags: "46FISbcdfhjmqv",
+  long: longFlags(
+    "json form multipart verbose headers body meta stream download continue quiet follow " +
+      "check-status ignore-stdin offline https",
+  ),
+};
+const URL_CLIENTS: Record<string, UrlClient> = {
+  curl: CURL,
+  wget: WGET,
+  aria2c: { flags: "Vchq", long: longFlags("continue quiet") },
+  http: HTTPIE,
+  https: HTTPIE,
+  httpie: HTTPIE,
+  xh: HTTPIE,
+};
+// Options whose value is an address the client connects to.
+const CONNECT_OPTIONS = new Set(["--url", "-x", "--proxy", "--preproxy"]);
+// Clients every operand of which may name a host. The others connect to their
+// first operand, and send or run what follows it.
+const MANY_HOSTS = new Set(["curl", "wget", "aria2c", "scp", "rsync"]);
+
+// Whether an option's value is the next word.
+function takesNext(option: string, program: string): boolean {
+  const client = URL_CLIENTS[program];
+  if (!client) return OPTION_VALUES.has(option);
+  if (option.startsWith("--")) return !option.includes("=") && !client.long.has(option);
+  // In a cluster (-sSo) the first letter that takes a value takes the rest of
+  // the word, or the next word when it ends this one.
+  const letters = option.slice(1);
+  const valued = [...letters].findIndex((letter) => !client.flags.includes(letter));
+  return valued >= 0 && valued === letters.length - 1;
+}
+
+// A client's operands and the addresses its options connect to. Quotes are read
+// from the client on, so 'X-A: value:1' is one word, inside bash -c "…" too.
+function operands({ program, text, start, words, at }: ClientCall): ClientCall["words"] {
+  const from = words[at]!.start - start + words[at]!.text.length;
+  const found: ClientCall["words"] = [];
+  let pending: string | undefined;
+  let subcommand = program !== "git";
+  for (const word of maskQuotes(text.slice(from)).matchAll(/\S+/g)) {
+    const raw = text.slice(from + word.index, from + word.index + word[0].length);
+    const entry = { text: raw, start: start + from + word.index };
+    if (/^[;|&]/.test(raw)) break;
+    if (pending !== undefined && !raw.startsWith("-")) {
+      if (CONNECT_OPTIONS.has(pending)) found.push(entry);
+      pending = undefined;
+    } else if (raw.startsWith("-")) {
+      const valued =
+        takesNext(raw, program) || (!subcommand && GIT_OPTION_VALUES.has(raw) && raw !== "-c");
+      pending = valued ? raw : undefined;
+    } else if (!subcommand) subcommand = true;
+    // httpie's method stands before its URL.
+    else if (URL_CLIENTS[program] !== HTTPIE || !/^[A-Z]+$/.test(raw)) {
+      found.push(entry);
+      if (!MANY_HOSTS.has(program)) break;
+    }
+    // The next command of a script in quotes.
+    if (/[;|&]$/.test(raw)) break;
+  }
+  return found;
+}
+
+const HOST_OPERAND = /^["']?(?:[^@\s:/]+@)?([^:\s/@"']+)(?=:|["']?$)/;
+const BARE_URL = /^["']?(?:[^@\s/]+@)?([^:\s/@"'?#]+)/;
+
+// The ranges where a real value may stand in a command that reaches somewhere
+// else: the host a client connects to. An option's value, a quoted sentence and
+// a remote command are data: `curl -H 'X-A: value:1'` read as host:path, and
+// the real value went out in the header.
+function connectionHosts(command: string): Array<{ start: number; end: number }> {
+  return clientCalls(command).flatMap((call) =>
+    operands(call).flatMap((word) => {
+      if (/\s/.test(word.text)) return [];
+      // curl example.com: a URL client takes a host with no scheme.
+      const bare = HOST_ARG_CLIENTS.has(call.program) || call.program in URL_CLIENTS;
+      const match =
+        /^["']?[a-z][a-z0-9+.-]*:\/\/(?:[^@\s/]*@)?(\[[^\]\s]+\]|[^/:\s?#'"]+)/i.exec(word.text) ??
+        (call.program in URL_CLIENTS ? BARE_URL : HOST_OPERAND).exec(word.text);
+      if (!match) return [];
+      if (!bare && !/[:@]/.test(word.text)) return [];
+      const host = match[1]!;
+      const start = word.start + match[0].length - host.length;
+      return [{ start, end: start + host.length }];
+    }),
+  );
 }
 
 // Whether a command runs a network client (git only when it talks to a remote).
@@ -374,28 +509,36 @@ function commandEgress(text: string, book: AliasBook, split = true): (span: Span
   // Every destination a stand-in: the data goes to your own hosts, so
   // stand-ins may appear anywhere (ssh host-… "cat /home/user-…/x").
   const spans = ranges ? standInSpans(view, book) : [];
+  const hosts = ranges ? connectionHosts(view) : [];
   const external =
     ranges !== undefined &&
-    (ranges.length === 0 ||
-      ranges.some(
+    (hosts.length === 0 ||
+      [...ranges, ...hosts].some(
         (range) => !spans.some((span) => span.start <= range.start && span.end >= range.end),
       ));
   if (!external) return () => false;
   return (span) =>
     (!regions || inside(span, regions)) &&
-    !ranges!.some((range) => span.start >= range.start && span.end <= range.end);
+    !hosts.some((range) => span.start >= range.start && span.end <= range.end);
 }
 
 // One word of an argv command (Codex: ["curl", "-d", …] or ["bash", "-lc",
 // script]): egress in the argv read as one command line, or in the word read
-// as a command line of its own (a shell's script).
+// as a command line of its own (a shell's script). Joined, a word holding spaces
+// falls apart into words that read as hosts, so it is read with those filled too.
 function argvEgress(list: unknown[], index: number, book: AliasBook): (span: Span) => boolean {
   const words = list.map((word) => (typeof word === "string" ? word : ""));
   const offset = words.slice(0, index).reduce((sum, word) => sum + word.length + 1, 0);
   const whole = commandEgress(words.join(" "), book);
+  const filled = commandEgress(
+    words.map((word) => word.replace(/[\s;|&'"`$()<>]/g, "_")).join(" "),
+    book,
+  );
   const own = commandEgress(words[index]!, book);
-  return (span) =>
-    own(span) || whole({ ...span, start: span.start + offset, end: span.end + offset });
+  return (span) => {
+    const placed = { ...span, start: span.start + offset, end: span.end + offset };
+    return own(span) || whole(placed) || filled(placed);
+  };
 }
 
 const COMMAND_KEYS = new Set(["command", "cmd", "script"]);
