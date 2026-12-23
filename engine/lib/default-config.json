@@ -107,20 +107,20 @@
     {
       "id": "openai-key",
       "description": "OpenAI API Key (legacy)",
-      "regex": "sk-(?!proj-|ant-)[A-Za-z0-9]{48}",
+      "regex": "sk-(?!proj-|ant-)[A-Za-z0-9]{48}|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{32,47}(?![A-Za-z0-9_-])",
       "category": "secret"
     },
     {
       "id": "openai-project-key",
       "description": "OpenAI Project API Key",
-      "regex": "sk-proj-[A-Za-z0-9_-]{40,}",
+      "regex": "sk-proj-[A-Za-z0-9_-]{32,}",
       "category": "secret",
       "entropyThreshold": 3.5
     },
     {
       "id": "anthropic-key",
       "description": "Anthropic API Key",
-      "regex": "sk-ant-[A-Za-z0-9_-]{95,}",
+      "regex": "sk-ant-[A-Za-z0-9_-]{32,}",
       "category": "secret"
     },
     {

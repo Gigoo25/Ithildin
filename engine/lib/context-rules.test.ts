@@ -405,6 +405,45 @@ describe("contextual built-in rules", () => {
     for (const [id, text, value] of cases) detects(id, text, value);
   });
 
+  it("detects a labelled value inside a string that is itself quoted", () => {
+    const value = ["k7mwq2", "zrb9xc4v"].join("");
+    for (const text of [
+      `"use \`api_key=\\"${value}\\"\` in"`,
+      `"{\\"password\\": \\"${value}\\"}"`,
+      `api_key=\\\\\\"${value}\\\\\\"`,
+    ])
+      detects("credential-escaped-assignment", text, value);
+    detects("password-assignment", `{"text":"password: ${value}","n":1}`, value);
+    detects("password-assignment", `["DB_PASSWORD=${value}"],`, value);
+    for (const text of [
+      '"{\\"token\\": \\"string\\"}"',
+      '"api_key=\\"${API_KEY}\\""',
+      '"max_tokens: \\"4096\\""',
+    ])
+      expect(values(text, "credential-escaped-assignment")).toEqual([]);
+  });
+
+  it("reads a label glued to the JSON around it", () => {
+    const ssn = ["534", "25", "4230"].join("");
+    detects("pii-ssn-compact", `{"text":"ssn: ${ssn}","hits":1}`, ssn);
+    detects("pii-ssn-compact", `"name\\nssn: ${ssn}\\nend"`, ssn);
+    expect(values(`{"text":"size: ${ssn}","hits":1}`, "pii-ssn-compact")).toEqual([]);
+    // The field beside it is not its label.
+    expect(values(`{"ssn":"x","size":${ssn}}`, "pii-ssn-compact")).toEqual([]);
+    expect(values('{"host":"x","version":"4.12.3.1"}', "pii-ipv4-public")).toEqual([]);
+  });
+
+  it("detects provider keys shorter than the usual length", () => {
+    const body = "kT7mWq2ZrB9xLc4VnH6pJd3SfG8sYtE5uAhC";
+    for (const [id, prefix] of [
+      ["anthropic-key", "sk-ant-"],
+      ["openai-project-key", "sk-proj-"],
+      ["openai-key", "sk-"],
+    ] as const)
+      detects(id, `token ${prefix}${body} here`, prefix + body);
+    expect(values(`task-${body} disk-${body}`, "openai-key")).toEqual([]);
+  });
+
   it("leaves references, schemas, templates and code constants on credential keys", () => {
     const ids = /^(?:credential-|powershell-plaintext)/;
     for (const text of [

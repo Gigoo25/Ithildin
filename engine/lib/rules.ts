@@ -315,6 +315,15 @@ function contextTokens(text: string): Set<string> {
   return out;
 }
 
+// The words of the quoted string the match is in: in `{"text":"ssn: …","n":1}`
+// the label is glued to the JSON around it, and the number after it went out.
+// That string alone, since the field beside it labels something else:
+// `{"host":"x","version":"4.12.3.1"}` holds no address.
+function ownStringTokens(before: string, after: string): Set<string> {
+  const own = `${before.slice(before.lastIndexOf('"') + 1)} ${after.split('"', 1)[0]}`;
+  return contextTokens(own.replace(/\\[nrt]/g, " "));
+}
+
 function hasNearbyContextWord(
   text: string,
   matchStart: number,
@@ -328,6 +337,7 @@ function hasNearbyContextWord(
   const after = text.slice(matchEnd, matchEnd + charWindow);
   const window = `${before} ${after}`;
   const nearby = contextTokens(window);
+  const own = ownStringTokens(before, after);
   const lowered = window.toLowerCase();
   return contextWords.some((raw) => {
     const word = raw.toLowerCase();
@@ -335,7 +345,7 @@ function hasNearbyContextWord(
     // written against the number, so it is looked for as written.
     // biome-ignore lint/suspicious/noControlCharactersInRegex: the ASCII range is the test
     if (!/^[\x00-\x7f]+$/.test(word)) return lowered.includes(word);
-    return nearby.has(word);
+    return nearby.has(word) || own.has(word);
   });
 }
 

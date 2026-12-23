@@ -56,7 +56,10 @@ const KOREA =
 
 // Quote capture and backreference make spaces part of a quoted password, but
 // stop an unquoted value at its first separator. Capture 2 is the value alone.
-const PASSWORD_VALUE = String.raw`(["']?)([^\r\n"'\x60]{1,256}?)\1(?=$|[ \t\r\n,;)}\]])`;
+// A quote ends an unquoted value too, escaped or not: `"password: …"` is a label
+// and its value inside one string, as a tool result in JSON holds them.
+const PASSWORD_VALUE =
+  String.raw`(["']?)([^\r\n"'\x60]{1,256}?)\1` + String.raw`(?=$|[ \t\r\n,;)}\]]|\\{0,7}["'])`;
 // A key that names a credential, at the end of the name: `ClientSecret`, `db_password`,
 // `X-Auth-Token`, `secret_key_base`. `max_tokens` and `token_type` do not end in one.
 const CREDENTIAL_KEY =
@@ -274,6 +277,21 @@ export const CONTEXT_RULES: RuleConfig[] = [
       String.raw`(?<![\w.$-])` +
       CREDENTIAL_KEY +
       String.raw`["']?\]?[ \t]*(?::|=>|=)[ \t]*(["'])([^"'\r\n]{1,256})\1`,
+    flags: "gi",
+    secretGroup: 2,
+    validate: "literal-credential",
+    category: "secret",
+  },
+  // The same inside a string that is itself quoted, as code in a JSON tool call
+  // is: `api_key=\"…\"`, `{\"password\": \"…\"}`. The backslash stood between the
+  // key and the quote, and every rule above stopped at it.
+  {
+    id: "credential-escaped-assignment",
+    description: "Escaped quoted literal assigned to a credential-named key",
+    regex:
+      String.raw`(?<![\w.$-])` +
+      CREDENTIAL_KEY +
+      String.raw`(?:\\{0,7}["'])?\]?[ \t]*(?::|=>|=)[ \t]*(\\{1,7}["'])([^"'\\\r\n]{1,256})\1`,
     flags: "gi",
     secretGroup: 2,
     validate: "literal-credential",
