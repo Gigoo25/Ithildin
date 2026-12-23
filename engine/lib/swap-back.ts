@@ -19,7 +19,7 @@
 import type { AliasBook, Resolved } from "./aliases.ts";
 import { reportActivity } from "./activity.ts";
 import { assert } from "./assert.ts";
-import { blank, heredocBodies, maskQuotes } from "./shell-data.ts";
+import { blank, heredocBodies } from "./shell-data.ts";
 import { gaps, topLevelParts, type Range } from "./shell-lists.ts";
 
 export interface Swap {
@@ -206,19 +206,99 @@ interface ClientCall {
   at: number;
 }
 
+const underscores = (text: string) => "_".repeat(text.length);
+
+// Quoted values of assignments filled in: in `X='a b' curl …` the word `b'`
+// stood before curl, which then was not read as a command. One that runs a
+// command itself stays.
+function maskAssigned(text: string): string {
+  return text.replace(
+    /(\b[A-Za-z_]\w*=)('[^']*'|"(?:[^"\\]|\\.)*")/g,
+    (whole, name: string, value: string) =>
+      /\$\(|`/.test(value) ? whole : name + underscores(value),
+  );
+}
+
+// Past this many levels of nesting the rest of the text counts as quoted.
+const NESTING_MAX = 50;
+
+// Where the quote, $(…) or `…` opening at `at` ends. Read by nesting, not by a
+// pattern: in "$(echo '{"a":"b"}')" a pattern ended the string at `{"`, and the
+// value after it was read as an address. A quote nothing closes is a plain
+// character (undefined); a parenthesis nothing closes runs to the end.
+function quoteEnd(
+  text: string,
+  at: number,
+  seen: Map<number, number | undefined>,
+  depth = 0,
+): number | undefined {
+  if (seen.has(at)) return seen.get(at);
+  if (depth > NESTING_MAX) return text.length;
+  const open = text[at]!;
+  const escaped = open === "\\" ? /^\\+["']/.exec(text.slice(at, at + 16))?.[0] : undefined;
+  let end: number | undefined;
+  if (escaped || open === "'" || open === "`") {
+    const close = escaped ?? open;
+    const found = text.indexOf(close, at + close.length);
+    end = found < 0 ? undefined : found + close.length;
+  } else if (open === '"' || open === "(") {
+    const close = open === "(" ? ")" : '"';
+    let i = at + 1;
+    while (i < text.length && text[i] !== close) {
+      if (text[i] === "\\") i += 2;
+      else {
+        const nests =
+          open === "(" ? /["'`(]/.test(text[i]!) : /^(?:`|\$\()/.test(text.slice(i, i + 2));
+        const from = text[i] === "$" ? i + 1 : i;
+        i = (nests ? quoteEnd(text, from, seen, depth + 1) : undefined) ?? i + 1;
+      }
+    }
+    end = i < text.length ? i + 1 : open === "(" ? text.length : undefined;
+  }
+  seen.set(at, end);
+  return end;
+}
+
+// Quoted text filled in, the quotes kept; `whole` fills $(…), <(…) and `…` too,
+// so each is part of one word.
+function maskShell(text: string, whole = false): string {
+  const seen = new Map<number, number | undefined>();
+  let out = "";
+  for (let at = 0; at < text.length;) {
+    const char = text[at]!;
+    const opens = whole ? /["'`(\\]/.test(char) : /["'\\]/.test(char);
+    const end = opens ? quoteEnd(text, at, seen) : undefined;
+    if (end === undefined) {
+      out += char;
+      at++;
+    } else {
+      out +=
+        char === "(" || char === "`"
+          ? "_".repeat(end - at)
+          : char + "_".repeat(end - at - 2) + text[end - 1]!;
+      at = end;
+    }
+  }
+  return out;
+}
+
 // Each network client a Bash command runs (git only when it reaches a remote).
 function clientCalls(command: string): ClientCall[] {
   const calls: ClientCall[] = [];
-  for (const segment of maskQuotes(command).matchAll(/[^|;&\n]+/g)) {
+  for (const segment of maskShell(command).matchAll(/[^|;&\n]+/g)) {
     const text = command.slice(segment.index, segment.index + segment[0].length);
-    const words = [...text.matchAll(/\S+/g)].map((word) => ({
-      text: word[0],
+    const words = [...maskAssigned(text).matchAll(/\S+/g)].map((word) => ({
+      text: text.slice(word.index, word.index + word[0].length),
       start: segment.index + word.index,
     }));
     const i = clientIndex(words.map((word) => word.text));
     if (i === undefined) continue;
-    const program = clientName(words[i]!.text);
-    if (program === "git" && !gitReachesRemote(words.slice(i + 1).map((word) => word.text)))
+    const { text: client, start } = words[i]!;
+    const program = clientName(client);
+    // Quoted settings are one word: `git -c http.extraHeader='A: b' push`.
+    const args =
+      maskShell(text.slice(start - segment.index + client.length), true).match(/\S+/g) ?? [];
+    if (program === "git" && !gitReachesRemote(args.map((arg) => arg.replace(/["'`)]+$/, ""))))
       continue;
     calls.push({ program, text, start: segment.index, words, at: i });
   }
@@ -334,7 +414,14 @@ function operands({ program, text, start, words, at }: ClientCall): ClientCall["
   const found: ClientCall["words"] = [];
   let pending: string | undefined;
   let subcommand = program !== "git";
-  for (const word of maskQuotes(text.slice(from)).matchAll(/\S+/g)) {
+  let redirected = false;
+  for (const word of maskShell(text.slice(from), true).matchAll(/\S+/g)) {
+    // `<<< value`, `< file`, `2>/dev/null`: what is read or written, not an operand.
+    const redirection = /^(?:\d*|&)(?:<<<|<<-?|<>|>>|>\||[<>])&?/.exec(word[0]);
+    if (redirection || redirected) {
+      redirected = !!redirection && redirection[0] === word[0];
+      continue;
+    }
     const raw = text.slice(from + word.index, from + word.index + word[0].length);
     const entry = { text: raw, start: start + from + word.index };
     if (/^[;|&]/.test(raw)) break;
@@ -367,13 +454,14 @@ const BARE_URL = /^["']?(?:[^@\s/]+@)?([^:\s/@"'?#]+)/;
 function connectionHosts(command: string): Array<{ start: number; end: number }> {
   return clientCalls(command).flatMap((call) =>
     operands(call).flatMap((word) => {
-      if (/\s/.test(word.text)) return [];
       // curl example.com: a URL client takes a host with no scheme.
       const bare = HOST_ARG_CLIENTS.has(call.program) || call.program in URL_CLIENTS;
       const match =
         /^["']?[a-z][a-z0-9+.-]*:\/\/(?:[^@\s/]*@)?(\[[^\]\s]+\]|[^/:\s?#'"]+)/i.exec(word.text) ??
         (call.program in URL_CLIENTS ? BARE_URL : HOST_OPERAND).exec(word.text);
       if (!match) return [];
+      // A quoted sentence is no address; a space in a URL's path is fine.
+      if (/^[^/?#]*\s/.test(word.text.slice(match[0].length))) return [];
       if (!bare && !/[:@]/.test(word.text)) return [];
       const host = match[1]!;
       const start = word.start + match[0].length - host.length;
@@ -382,9 +470,19 @@ function connectionHosts(command: string): Array<{ start: number; end: number }>
   );
 }
 
+// A command continued on the next line, as one line of the same length. Read
+// apart, the second line's data belonged to no client. Heredoc bodies stay.
+function joinLines(text: string): string {
+  if (!text.includes("\\\n")) return text;
+  const bodies = heredocBodies(text);
+  return text.replace(/\\\n/g, (pair, at: number) =>
+    bodies.some(({ body: [from, to] }) => at >= from && at < to) ? pair : "  ",
+  );
+}
+
 // Whether a command runs a network client (git only when it talks to a remote).
 export function reachesNetwork(command: string): boolean {
-  return destinations(command) !== undefined;
+  return destinations(joinLines(command)) !== undefined;
 }
 
 function swapString(
@@ -480,7 +578,7 @@ function networkRegions(text: string): Range[] | undefined {
     text,
     bodies.map(({ body }) => body),
   );
-  const parts = topLevelParts(maskQuotes(blanked));
+  const parts = topLevelParts(maskShell(blanked));
   if (!parts) return undefined;
   const reaching = parts.filter(
     ([from, to]) => destinations(blanked.slice(from, to)) !== undefined,
@@ -497,7 +595,8 @@ function networkRegions(text: string): Range[] | undefined {
 // The spans of a command line that would leave the machine, or none when
 // the command does not talk to the network. `split`: a bash command, read
 // part by part (a codemode script is read whole).
-function commandEgress(text: string, book: AliasBook, split = true): (span: Span) => boolean {
+function commandEgress(source: string, book: AliasBook, split = true): (span: Span) => boolean {
+  const text = joinLines(source);
   const regions = split ? networkRegions(text) : undefined;
   if (regions?.length === 0) return () => false;
   // Outside the network regions the text is blanked, so destinations and
@@ -519,7 +618,8 @@ function commandEgress(text: string, book: AliasBook, split = true): (span: Span
   if (!external) return () => false;
   return (span) =>
     (!regions || inside(span, regions)) &&
-    !hosts.some((range) => span.start >= range.start && span.end <= range.end);
+    // The whole host: in `value.example.com` the value goes to example.com.
+    !hosts.some((range) => span.start === range.start && span.end === range.end);
 }
 
 // One word of an argv command (Codex: ["curl", "-d", …] or ["bash", "-lc",
