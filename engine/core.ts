@@ -1079,8 +1079,10 @@ export function redactValue(
   if (typeof value === "string" && isChainReference(key, parent, location, providerPayload)) {
     return { value, hits: 0 };
   }
-  if (typeof value === "string") return redactString(value, allowTags, key, parent);
-  if (typeof value === "number") return redactNumber(value, allowTags);
+  // A list's items have no key of their own; the list's name labels them.
+  const label = key ?? location.findLast((part) => typeof part === "string");
+  if (typeof value === "string") return redactString(value, allowTags, key, parent, label);
+  if (typeof value === "number") return redactNumber(value, allowTags, label);
   if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return { value, hits: 0 };
   if (typeof value === "object" && value !== null)
     return redactChildren(value, allowTags, location, providerPayload);
@@ -1092,14 +1094,49 @@ function redactString(
   allowTags: Set<string>,
   key: string | undefined,
   parent: Record<string, unknown> | undefined,
+  label: string | undefined,
 ): { value: unknown; hits: number } {
   if (isImagePayload(value, key, parent) || isPayloadMediaType(value, key, parent))
     return { value, hits: 0 };
   if (value.length > MAX_SCAN_BYTES) return tooLongToScan(value);
   const cookieResult = redactCookieField(value, key, allowTags);
   if (cookieResult) return cookieResult;
-  const { text, hits } = redactText(value, allowTags);
+  const { text, hits } = redactLabeled(value, allowTags, label);
   return { value: text, hits };
+}
+
+// Digits and the separators people write between them, nothing else.
+const BARE_DIGITS = /^[+(]?\d[\d\s().-]{3,38}$/;
+const LABEL_MAX = 64;
+
+// employee_ssn and phoneNumber name what they hold in one word, which the rules
+// look for on its own. Only that word is added: with every word, job_id would
+// put "job" beside an id.
+function labelPrefix(label: string): string {
+  const words = label.replace(/([a-z\d])([A-Z])/g, "$1 $2").split(/[\s_.-]+/);
+  const noun = words.findLast((word) => word && !/^(?:number|num|nbr|no)$/i.test(word));
+  return noun && noun !== label ? `${label} ${noun}: ` : `${label}: `;
+}
+
+// Rules for bare digits (an SSN without dashes, a routing number) need a word
+// like "ssn" nearby, and a field's value is scanned apart from its name, so
+// {"ssn": "…"} went upstream whole where the same text in prose was masked.
+// Such a value is scanned again behind its field's name. Only for PII: a
+// credential rule would read budget_tokens: 1000000 as a token.
+function redactLabeled(
+  value: string,
+  allowTags: Set<string>,
+  label: string | undefined,
+): { text: string; hits: number } {
+  const plain = redactText(value, allowTags);
+  if (plain.hits > 0 || !label || label.length > LABEL_MAX || !BARE_DIGITS.test(value))
+    return plain;
+  const prefix = labelPrefix(label);
+  const { text, hits } = redactText(prefix + value, new Set([...allowTags, "secret"]));
+  // Unchanged, or only the name itself was masked: names are redacted elsewhere.
+  if (hits === 0 || text.endsWith(value)) return plain;
+  // Without the prefix it is the omitted marker, which stands for the value.
+  return { text: text.startsWith(prefix) ? text.slice(prefix.length) : text, hits };
 }
 
 // Tool arguments and results carry card and phone numbers as JSON numbers as
@@ -1108,10 +1145,14 @@ function redactString(
 // schema still holds, and any other shape stays a string rather than leak the
 // value. Below a million nothing is a candidate, which keeps counts and sizes
 // off the scanner.
-function redactNumber(value: number, allowTags: Set<string>): { value: unknown; hits: number } {
+function redactNumber(
+  value: number,
+  allowTags: Set<string>,
+  label: string | undefined,
+): { value: unknown; hits: number } {
   if (!Number.isInteger(value) || Math.abs(value) < 1e6 || Math.abs(value) >= 1e21)
     return { value, hits: 0 };
-  const { text, hits } = redactText(String(value), allowTags);
+  const { text, hits } = redactLabeled(String(value), allowTags, label);
   if (hits === 0) return { value, hits: 0 };
   const number = /^-?[1-9]\d*$/.test(text) ? Number(text) : NaN;
   return { value: Number.isSafeInteger(number) ? number : text, hits };

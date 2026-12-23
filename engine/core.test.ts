@@ -216,6 +216,27 @@ describe("redactValue", () => {
     for (const plain of [999999, 4532015.5, 1e21]) expect(redactValue(plain, NONE).hits).toBe(0);
   });
 
+  it("reads a field's name as the label of the bare digits in it", () => {
+    const ssn = 440271986;
+    redactText(`ssn: ${ssn}`, NONE);
+    const masked = redactValue({ ssn }, NONE);
+    expect(masked.hits).toBe(1);
+    expect(JSON.stringify(masked.value)).not.toContain(String(ssn));
+    for (const value of [
+      { ssn: String(ssn) },
+      { ssn: [ssn, String(ssn)] },
+      { a: [{ ssn }] },
+      { employee_ssn: ssn },
+    ])
+      expect(JSON.stringify(redactValue(value, NONE).value)).not.toContain(String(ssn));
+    expect(redactValue({ ssnNumber: ssn }, NONE).hits).toBe(1);
+    // The same digits under a name that says nothing, and a credential's name
+    // over a plain count, stay as they are.
+    for (const value of [{ size: ssn }, { budget_tokens: 1000000 }, { job_id: 12345678901234 }])
+      expect(redactValue(value, NONE)).toEqual({ value, hits: 0 });
+    expect(redactValue({ ssn }, new Set(["pii"]))).toEqual({ value: { ssn }, hits: 0 });
+  });
+
   it("passes opaque ciphertext and binary through", () => {
     expect(redactValue(TOKEN, NONE, "encrypted_content")).toEqual({ value: TOKEN, hits: 0 });
     expect(redactValue(TOKEN, NONE, "thoughtSignature")).toEqual({ value: TOKEN, hits: 0 });
