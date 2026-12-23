@@ -206,7 +206,11 @@ machine don't run:
 - `gh … create/comment`
 - MCP tools whose names say they post, send or comment
 
-Plain downloads and local work go through. `[allow-send]` lifts the block.
+Plain downloads and local work go through. So does a `curl` whose every
+address is `localhost`, `127.x` or `[::1]`, unless it follows redirects,
+names a proxy, builds an argument at run time or calls Ithildin's own port.
+What a local service then does with the data is not checked. `[allow-send]`
+lifts the block.
 
 **Your own guard list.** Under `"guard"` in `config.json` you can protect
 more paths, name more tools as outside reads or sends, mark tools you have

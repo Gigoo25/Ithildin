@@ -195,7 +195,7 @@ function holdsProtected(
 
 // Quoted text blanked, same length, so splitting and redirect checks do not
 // trip on a ; or > inside a string.
-function maskQuotes(command: string): string {
+export function maskQuotes(command: string): string {
   return command.replace(
     /'[^']*'|"(?:[^"\\]|\\.)*"/g,
     (quoted) => quoted[0] + "_".repeat(quoted.length - 2) + quoted[0],
@@ -211,7 +211,7 @@ const HEREDOC_WORD = /^\s*(['"]?)([^\s'"<>;|&()]+)\1/;
 // shell it tripped the guard (a regex's .*? globbed to .git). A body a shell
 // on the same line reads stays in, as do the header and everything after.
 // Unterminated, the body runs to the end, as in bash.
-function heredocsAsData(command: string): string {
+export function heredocsAsData(command: string): string {
   const out: string[] = [];
   const pending: Array<{ word: string; tabs: boolean; keep: boolean }> = [];
   for (const line of command.split("\n")) {
@@ -231,7 +231,7 @@ function heredocsAsData(command: string): string {
   return out.join("\n");
 }
 
-function segments(command: string): string[] {
+export function segments(command: string): string[] {
   const masked = maskQuotes(command).replace(/\d*>&\d+|&>/g, (match) => "_".repeat(match.length));
   const out: string[] = [];
   let start = 0;
@@ -272,7 +272,7 @@ const WRAPPERS = new Set([
 ]);
 
 // The program and its arguments, past assignments and wrappers.
-function program(segment: string): string[] {
+export function program(segment: string): string[] {
   const list = words(segment);
   let i = 0;
   while (i < list.length && (/^[A-Za-z_]\w*=/.test(list[i]!) || WRAPPERS.has(list[i]!))) i++;

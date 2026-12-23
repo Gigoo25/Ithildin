@@ -79,6 +79,7 @@ import { errorReply, readCapped, readCappedBytes } from "./reply.ts";
 import { type SelfTest, selfTest } from "./selftest.ts";
 import { createRewriter, formatSse, parseSseBlock, swapResponseBody } from "./streams.ts";
 import { thinkingOfBody, thinkingOfEvent } from "./thinking.ts";
+import { setOwnPort } from "./local-send.ts";
 import type { Label } from "./trust.ts";
 import { allowHint } from "./protect.ts";
 
@@ -1911,6 +1912,7 @@ export function start(
   const handler = createHandler(routes, fetchUpstream, REDACTORS, true);
   // Bound before any timer starts, so a taken port leaves nothing running.
   const server = listen(options.port, handler, options.handover === true);
+  setOwnPort(server.port ?? options.port);
   const saving = setInterval(saveScanCache, 30_000);
   saving.unref();
   const selfTestRequest = () => new Request("http://127.0.0.1/selftest");

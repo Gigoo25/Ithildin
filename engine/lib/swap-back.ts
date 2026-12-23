@@ -472,7 +472,7 @@ function connectionHosts(command: string): Array<{ start: number; end: number }>
 
 // A command continued on the next line, as one line of the same length. Read
 // apart, the second line's data belonged to no client. Heredoc bodies stay.
-function joinLines(text: string): string {
+export function joinLines(text: string): string {
   if (!text.includes("\\\n")) return text;
   const bodies = heredocBodies(text);
   return text.replace(/\\\n/g, (pair, at: number) =>

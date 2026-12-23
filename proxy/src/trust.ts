@@ -14,10 +14,13 @@
 // the labels of what it read. [allow-send] lifts the block for the prompt it
 // is typed in, as the other tags do.
 //
+// A curl to this machine is no send (local-send.ts).
+//
 // Like the other guards this reads command lines: a script, an interpreter's
 // own HTTP client, or a web tool's URL is not read as a send.
 
 import path from "node:path";
+import { sendsOnlyLocally } from "./local-send.ts";
 import { guardPolicy, namesTool, selectsAny, type Selector } from "./policy.ts";
 import { allowHint, gitArgs, shellPrograms } from "./protect.ts";
 import { BASH_TOOLS, LOCAL_TOOLS, shellCommand, WRITE_KEYS } from "./tools.ts";
@@ -218,8 +221,16 @@ export function sendsOut(toolName: string, args: unknown, isPrivate = false): bo
   const command = shellCommand(args);
   if (command !== undefined && DEV_NET.test(command) && !selectsAny(allowedSends, toolName, args))
     return true;
+  // The user's own sendTools still count, wherever the call goes.
+  const local =
+    command !== undefined &&
+    sendsOnlyLocally(
+      command,
+      (argv) => sendsArgv(argv, true) || selectsAny(sendTools, toolName, args, argv.join(" ")),
+    );
+  const sends = (argv: string[]) => !local && sendsArgv(argv, isPrivate);
   return (
-    caught(toolName, args, (argv) => sendsArgv(argv, isPrivate), sendTools, allowedSends) ||
+    caught(toolName, args, sends, sendTools, allowedSends) ||
     ((MCP_SENDS.test(toolName) || (isPrivate && WEB_TOOLS.has(toolName))) &&
       !selectsAny(allowedSends, toolName, args))
   );
