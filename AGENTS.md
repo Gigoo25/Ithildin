@@ -24,7 +24,7 @@ The gates that are easy to get wrong locally:
 | format | `prettier --check '**/*.ts'` + no line over 100 cols | `LC_ALL=C.UTF-8 find … -exec awk 'length > 100 …'` |
 | placeholder literals | `bash checks/placeholder-literals.sh .` | no literal `__ITHILDIN_*__` outside `engine/core.ts` |
 
-`nix flake check` runs all of them plus `engine`/`proxy`/`package`, and is the
+`nix flake check` runs all of them plus `sim-coverage`/`engine`/`proxy`/`package`, and is the
 real gate. `checks/*.nix` each become a check named after the file.
 
 ## Traps
