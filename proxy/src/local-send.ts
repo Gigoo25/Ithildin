@@ -102,7 +102,8 @@ function withoutRedirections(command: string): string {
 // Whether a command line has a curl to this machine and, `leaves` says, nothing
 // else that reaches off it.
 export function sendsOnlyLocally(command: string, leaves: (argv: string[]) => boolean): boolean {
-  const joined = joinLines(command);
+  // `\curl` only skips an alias.
+  const joined = joinLines(command).replace(/(^|[;&|]\s*)\\(?=[A-Za-z])/g, "$1");
   if (ESCAPED_QUOTE.test(joined) || REROUTED.test(joined)) return false;
   // An unquoted heredoc runs the commands in its body.
   if (joined.includes("<<") && /\$\(|`/.test(joined)) return false;

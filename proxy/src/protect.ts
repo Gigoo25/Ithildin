@@ -216,11 +216,19 @@ const HEREDOC_WORD = /^\s*(['"]?)([^\s'"<>;|&()]+)\1/;
 export function heredocsAsData(command: string): string {
   const out: string[] = [];
   const pending: Array<{ word: string; tabs: boolean; keep: boolean }> = [];
+  let script: string[] = [];
+  const flush = () => {
+    if (script.length) out.push(...heredocsAsData(script.join("\n")).split("\n"));
+    script = [];
+  };
   for (const line of command.split("\n")) {
     const body = pending[0];
     if (body) {
-      if (body.keep) out.push(line);
-      if ((body.tabs ? line.replace(/^\t+/, "") : line) === body.word) pending.shift();
+      if ((body.tabs ? line.replace(/^\t+/, "") : line) === body.word) {
+        flush();
+        if (body.keep) out.push(line);
+        pending.shift();
+      } else if (body.keep) script.push(line);
       continue;
     }
     out.push(line);
@@ -230,7 +238,17 @@ export function heredocsAsData(command: string): string {
       if (word) pending.push({ word, tabs: match[1] === "-", keep });
     }
   }
+  flush();
   return out.join("\n");
+}
+
+// Whether a segment hands a shell a script that only prints: `sh -c 'echo x'`.
+// Its words are then text, unless something on the line could run the output.
+function onlyPrints(argv: string[], command: string): boolean {
+  const [script] = scripts(argv, []);
+  if (script === undefined || /[|<>`]|\$\(/.test(command.replace(/'[^']*'/g, "''"))) return false;
+  if (/[<>`|]|\$\(/.test(script)) return false;
+  return segments(script).every((part) => /^(echo|printf)$/.test(program(part)[0] ?? ""));
 }
 
 export function segments(command: string): string[] {
@@ -316,7 +334,9 @@ export function commandsIn(command: string, depth = 0): Command[] {
   if (depth >= NESTING_MAX) return out;
   const inner = substitutions(text);
   out.forEach(({ argv }, i) => {
-    inner.push(...scripts(argv, out[i - 1]?.argv ?? []));
+    const before = out[i - 1]?.argv ?? [];
+    const [wrapped] = scripts(before, []);
+    inner.push(...scripts(argv, wrapped === undefined ? before : program(wrapped)));
     if (argv[0] === "xargs") out.push({ segment: argv.join(" "), argv: xargsProgram(argv) });
   });
   return out.concat(inner.flatMap((script) => commandsIn(script, depth + 1)));
@@ -592,8 +612,7 @@ function removedPaths(
 // or `git -C dir` resolves where it will run.
 function commandDirs(command: string, cwd: string): string[] {
   const dirs = [cwd];
-  for (const segment of segments(command)) {
-    const argv = program(segment);
+  for (const { argv } of commandsIn(command)) {
     const target =
       argv[0] === "cd" || argv[0] === "pushd"
         ? argv[1]
@@ -615,14 +634,14 @@ function bashChange(
   cwd: string,
   roots: ReturnType<typeof protectedRoots>,
 ): ProtectedFinding | undefined {
-  const dirs = commandDirs(heredocsAsData(raw), cwd);
+  const dirs = commandDirs(raw, cwd);
   let previous: string[] = [];
   for (const { segment, argv } of commandsIn(raw)) {
     const upstream = previous;
     previous = argv;
     const history = historyFinding(argv);
     if (history) return history;
-    if (readOnly(argv, segment)) continue;
+    if (readOnly(argv, segment) || onlyPrints(argv, raw)) continue;
     const removed = removedPaths(argv, upstream, roots);
     for (const dir of dirs) {
       for (const candidate of commandPathCandidates(segment, dir)) {
