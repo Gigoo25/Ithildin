@@ -9,7 +9,7 @@
 // is out of sight.
 
 import { joinLines } from "../engine/lib/swap-back.ts";
-import { heredocsAsData, maskQuotes, program, segments } from "./protect.ts";
+import { commandsIn, heredocsAsData, maskQuotes } from "./protect.ts";
 
 // curl's options that change nothing about where it connects.
 const FLAGS = "0GINSfgiksv";
@@ -109,7 +109,7 @@ export function sendsOnlyLocally(command: string, leaves: (argv: string[]) => bo
   const lines = onOneLine(heredocsAsData(joined));
   const masked = maskQuotes(lines);
   if (EXPANDED.test(masked) || GLOB_WORD.test(masked)) return false;
-  const programs = segments(withoutRedirections(lines)).map(program);
+  const programs = commandsIn(withoutRedirections(lines)).map(({ argv }) => argv);
   const others = programs.filter((argv) => !localCurl(argv));
   return others.length < programs.length && !others.some(leaves);
 }

@@ -72,6 +72,7 @@ import {
   type InventoryEntry,
   scan as scanRules,
 } from "../engine/lib/rules.ts";
+import { scriptCalls } from "./nested.ts";
 import { CODE_TOOL, planSwapBack, reachesNetwork } from "../engine/lib/swap-back.ts";
 import { holdsInputNote, NOTE_AS_INPUT } from "./input-note.ts";
 import { allowHint, protectedBlocked, protectedFinding, shellWrites } from "./protect.ts";
@@ -1722,6 +1723,7 @@ function seenInHistory(
   const cwd = requestDirs.get(tags) ?? process.env.HOME ?? process.cwd();
   for (const { call, tags: at } of callsWithTags(format, list, tags, turns)) {
     seen.outside ||= readsOutside(call.name, call.input);
+    seen.outside ||= scriptCalls(call.name, call.input).some((c) => readsOutside(c.tool, c.args));
     if (!seen.secret && readsSecret(call, NO_TAGS, cwd))
       seen.secret = !readsSecret(call, at, cwd) || copiesData(call.input);
     if (SUBAGENT_TOOLS.has(call.name)) seen.subagents.push(String(call.id));
@@ -2336,7 +2338,10 @@ export function swapToolArguments(
   }
   const id = callApproval(toolName, args);
   if (tags.has(`once:${id}`)) return commitSwap(args, result);
-  const notice = guardNotice(toolName, args, result, tags);
+  // A script's own calls are judged as calls of their own.
+  let notice = guardNotice(toolName, args, result, tags);
+  for (const call of scriptCalls(toolName, args))
+    notice ??= guardNotice(call.tool, call.args, { args: call.args, swapped: 0 }, tags);
   if (!notice || approvedForReason(notice, tags)) return commitSwap(args, result);
   rememberRefusal(id, notice);
   const blocked = block(callId, approvalHint(notice, id));

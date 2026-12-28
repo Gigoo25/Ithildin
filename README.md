@@ -196,6 +196,9 @@ opencode's `task` and Codex's `spawn_agent`/`wait`, the answer counts as
 untrusted or private if another conversation took that label on while the
 work was out. A parallel session reading the web at the same moment counts too.
 
+A command inside another (`sh -c`, `eval`, `$(…)`, text piped to a shell) is
+judged like any other, and so are the calls a `codemode` script writes out.
+
 While a conversation is untrusted or private, calls that send data off the
 machine don't run:
 

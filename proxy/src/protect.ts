@@ -29,6 +29,8 @@ import { existsSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { canonicalPath, commandPathCandidates, globRegExp } from "../engine/core.ts";
 import { NAME, setting } from "../engine/lib/names.ts";
+import { joinLines } from "../engine/lib/swap-back.ts";
+import { scripts, substitutions } from "./nested.ts";
 import { guardPolicy } from "./policy.ts";
 import { shellCommand, writeTargets } from "./tools.ts";
 
@@ -196,9 +198,9 @@ function holdsProtected(
 // Quoted text blanked, same length, so splitting and redirect checks do not
 // trip on a ; or > inside a string.
 export function maskQuotes(command: string): string {
-  return command.replace(
-    /'[^']*'|"(?:[^"\\]|\\.)*"/g,
-    (quoted) => quoted[0] + "_".repeat(quoted.length - 2) + quoted[0],
+  // An escaped quote opens nothing, so it is matched first and left alone.
+  return command.replace(/\\.|'[^']*'|"(?:[^"\\]|\\.)*"/gs, (quoted) =>
+    quoted[0] === "\\" ? quoted : quoted[0] + "_".repeat(quoted.length - 2) + quoted[0],
   );
 }
 
@@ -243,40 +245,81 @@ export function segments(command: string): string[] {
   return out.map((segment) => segment.trim()).filter(Boolean);
 }
 
-function words(segment: string): string[] {
-  return (segment.match(/(?:"[^"\n]*"|'[^'\n]*'|[^\s<>"'])+/g) ?? []).map((word) =>
-    word.replace(/^(['"])(.*)\1$/, "$2"),
+// A word as the program gets it: g""it, \git and 'git' are all git.
+function unquote(word: string): string {
+  return word.replace(
+    /'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/gs,
+    (_, single?: string, double?: string, escaped?: string) =>
+      single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? escaped!,
   );
 }
 
-// Words that run the command after them: wrappers, and the shell keywords a
-// loop or test body starts with once `;` has split it off (`do head x`).
-const WRAPPERS = new Set([
-  "sudo",
-  "env",
-  "command",
-  "exec",
-  "time",
-  "nice",
-  "nohup",
-  "doas",
-  "{",
-  "!",
-  "do",
-  "then",
-  "else",
-  "elif",
-  "if",
-  "while",
-  "until",
-]);
+function words(segment: string): string[] {
+  return (segment.match(/(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s<>"'\\])+/g) ?? []).map(unquote);
+}
+
+// Shell keywords a loop or test body starts with once `;` has split it off
+// (`do head x`).
+const KEYWORDS = new Set(["{", "!", "do", "then", "else", "elif", "if", "while", "until"]);
+
+// Programs that run the command after them: the options of each that take a
+// value, and how many operands come before the command.
+const WRAPPERS: Record<string, { values: Set<string>; operands?: number }> = {
+  sudo: { values: new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U"]) },
+  doas: { values: new Set(["-u", "-C"]) },
+  env: { values: new Set(["-u", "-C", "--unset", "--chdir"]) },
+  command: { values: new Set() },
+  exec: { values: new Set(["-a"]) },
+  time: { values: new Set(["-o", "-f"]) },
+  nice: { values: new Set(["-n", "--adjustment"]) },
+  nohup: { values: new Set() },
+  setsid: { values: new Set() },
+  stdbuf: { values: new Set(["-i", "-o", "-e"]) },
+  ionice: { values: new Set(["-c", "-n", "-p"]) },
+  timeout: { values: new Set(["-s", "-k", "--signal", "--kill-after"]), operands: 1 },
+};
 
 // The program and its arguments, past assignments and wrappers.
 export function program(segment: string): string[] {
   const list = words(segment);
   let i = 0;
-  while (i < list.length && (/^[A-Za-z_]\w*=/.test(list[i]!) || WRAPPERS.has(list[i]!))) i++;
+  while (i < list.length) {
+    const word = list[i]!;
+    if (/^[A-Za-z_]\w*=/.test(word) || KEYWORDS.has(word)) {
+      i++;
+      continue;
+    }
+    const name = path.basename(word);
+    const wrapper = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : undefined;
+    // `command -v git` asks where git is and runs nothing.
+    if (!wrapper || (name === "command" && /^-[vV]/.test(list[i + 1] ?? ""))) break;
+    i++;
+    while (list[i]?.startsWith("-")) i += wrapper.values.has(list[i]!) ? 2 : 1;
+    i += wrapper.operands ?? 0;
+  }
   return list.slice(i).map((word, j) => (j === 0 ? path.basename(word) : word));
+}
+
+export interface Command {
+  segment: string;
+  argv: string[];
+}
+
+// How far a command may nest before the guards stop looking.
+const NESTING_MAX = 4;
+
+// Every command a command line runs: its own, and those inside them.
+// Heredoc bodies fed to anything but a shell are data, not commands.
+export function commandsIn(command: string, depth = 0): Command[] {
+  const text = heredocsAsData(joinLines(command));
+  const out = segments(text).map((segment) => ({ segment, argv: program(segment) }));
+  if (depth >= NESTING_MAX) return out;
+  const inner = substitutions(text);
+  out.forEach(({ argv }, i) => {
+    inner.push(...scripts(argv, out[i - 1]?.argv ?? []));
+    if (argv[0] === "xargs") out.push({ segment: argv.join(" "), argv: xargsProgram(argv) });
+  });
+  return out.concat(inner.flatMap((script) => commandsIn(script, depth + 1)));
 }
 
 function writesRedirect(segment: string): boolean {
@@ -572,11 +615,9 @@ function bashChange(
   cwd: string,
   roots: ReturnType<typeof protectedRoots>,
 ): ProtectedFinding | undefined {
-  const command = heredocsAsData(raw);
-  const dirs = commandDirs(command, cwd);
+  const dirs = commandDirs(heredocsAsData(raw), cwd);
   let previous: string[] = [];
-  for (const segment of segments(command)) {
-    const argv = program(segment);
+  for (const { segment, argv } of commandsIn(raw)) {
     const upstream = previous;
     previous = argv;
     const history = historyFinding(argv);
@@ -600,16 +641,15 @@ function bashChange(
 }
 
 // Each simple command in a command line, as its program and arguments.
-// Heredoc bodies fed to anything but a shell are data, not commands.
 export function shellPrograms(command: string): string[][] {
-  return segments(heredocsAsData(command)).map(program);
+  return commandsIn(command).map(({ argv }) => argv);
 }
 
 // A shell call that may write something: a segment that is not a read.
 export function shellWrites(args: unknown): boolean {
   const command = shellCommand(args);
   if (command === undefined) return false;
-  return segments(command).some((segment) => !readOnly(program(segment), segment));
+  return commandsIn(command).some(({ segment, argv }) => !readOnly(argv, segment));
 }
 
 // What a tool call would change that is protected, and the safer way to do

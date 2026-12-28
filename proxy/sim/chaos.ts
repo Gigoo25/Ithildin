@@ -106,7 +106,7 @@ const upstream = createServer((socket) => {
   socket.on("error", () => {});
   let data = Buffer.alloc(0);
   let answered = false;
-  socket.on("data", (chunk) => {
+  socket.on("data", (chunk: Buffer) => {
     if (answered) return;
     data = Buffer.concat([data, chunk]);
     const end = data.indexOf("\r\n\r\n");
