@@ -8,6 +8,7 @@
 // to catching that value everywhere else: a value caught alone and missed in
 // a tool output or a JSON file is a context bug, not a missing rule.
 
+import { NAMES_LISTED } from "./env.ts";
 import { Random } from "./random.ts";
 
 export type Kind =
@@ -25,7 +26,8 @@ export type Kind =
   | "card"
   | "db-url"
   | "password"
-  | "bearer";
+  | "bearer"
+  | "listed-name";
 
 export const KINDS: Kind[] = [
   "anthropic-key",
@@ -43,6 +45,7 @@ export const KINDS: Kind[] = [
   "db-url",
   "password",
   "bearer",
+  "listed-name",
 ];
 
 export interface Canary {
@@ -95,6 +98,8 @@ function make(kind: Kind, random: Random): Canary {
   const whole = (value: string): Canary => ({ kind, value, core: value });
   const { first, last, org } = person(random);
   switch (kind) {
+    case "listed-name":
+      return whole(random.pick(NAMES_LISTED));
     case "anthropic-key":
       return whole(`sk-ant-api03-${chars(random, ALNUM, 95)}`);
     case "github-token":

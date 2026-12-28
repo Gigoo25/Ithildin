@@ -55,12 +55,20 @@ function config(world: World, random: Random): string {
   const jwt = plant(world, random, "jwt");
   const aws = plant(world, random, "aws-key");
   const email = plant(world, random, "email");
+  const name = plant(world, random, "listed-name");
   const rows = Array.from({ length: random.int(5, 40) }, (_, i) => ({
     id: i,
     note: random.text(30),
   }));
   return JSON.stringify(
-    { service: { token: jwt.value, aws: { accessKeyId: aws.value } }, owner: email.value, rows },
+    {
+      service: { token: jwt.value, aws: { accessKeyId: aws.value } },
+      owner: email.value,
+      rows,
+      // After an escaped newline and tab, and in the forms a config writes.
+      hosts: `primary:\n${name.value}\t${name.value}`,
+      paths: [`/srv/${name.value}/data`, `${name.value}.example.com`, `--user=${name.value}`],
+    },
     null,
     2,
   );

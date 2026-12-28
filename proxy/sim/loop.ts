@@ -334,6 +334,27 @@ function leaks(run: Run, seen: Seen): void {
   }
 }
 
+// The kinds that are swapped back: a secret's replacement is one-way.
+const RESTORED = new Set<Kind>(["listed-name", "email", "ip", "host"]);
+
+// A stand-in the model quotes has to reach the harness as the value again,
+// wherever in the text it stands.
+function restores(run: Run, seen: Seen): void {
+  const texts = strings(seen.body);
+  for (const c of run.source.canaries) {
+    if (!RESTORED.has(c.kind) || !catches(c.kind)) continue;
+    const standIn = redactText(c.core).text;
+    if (standIn === c.core) continue;
+    const stuck = texts.find(
+      (t) => t.includes(standIn) && swapText(t, new Set()).text.includes(standIn),
+    );
+    if (stuck === undefined) continue;
+    const at = swapText(stuck, new Set()).text.indexOf(standIn);
+    const around = swapText(stuck, new Set()).text.slice(Math.max(0, at - 20), at + standIn.length);
+    find(run, "restore", `${c.kind} stays a stand-in in ${JSON.stringify(around)}`);
+  }
+}
+
 function exposure(run: Run, raw: Fields): void {
   const text = strings(raw).join("\n");
   for (const c of run.source.canaries)
@@ -565,6 +586,7 @@ async function sendAll(run: Run, { path, headers, body: raw, fail, retry }: Sent
   const prompt = (copy: Seen) => JSON.stringify({ ...copy.body, diagnostics: undefined });
   for (const copy of copies) {
     leaks(run, copy);
+    restores(run, copy);
     if (prompt(copy) !== prompt(copies[0]!))
       find(run, "retry", "the same request forwarded different bytes");
   }

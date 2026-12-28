@@ -19,7 +19,20 @@ if (!given) process.on("exit", () => rmSync(SIM_DIR, { recursive: true, force: t
 mkdirSync(join(SIM_DIR, "state"), { recursive: true });
 process.env.XDG_STATE_HOME = join(SIM_DIR, "state");
 process.env.XDG_CONFIG_HOME = join(SIM_DIR, "config");
-process.env.ITHILDIN_CONFIG = join(SIM_DIR, "missing-config.json");
+// Invented names, listed as a user lists their own: a bare word is what a
+// boundary bug lets through or fails to restore.
+export const NAMES_LISTED = ["vhaldorsen", "quillfeather", "brassmoor"];
+process.env.ITHILDIN_CONFIG = join(SIM_DIR, "config.json");
+writeFileSync(
+  process.env.ITHILDIN_CONFIG,
+  JSON.stringify({
+    inventory: NAMES_LISTED.map((literal, i) => ({
+      id: `pii-inventory-sim-${i}`,
+      literal,
+      match: "token",
+    })),
+  }),
+);
 process.env.ITHILDIN_ALIAS_KEY_FILE = join(SIM_DIR, "state", "alias-key");
 process.env.ITHILDIN_PROXY_KEY_FILE = join(SIM_DIR, "state", "proxy-alias-key");
 process.env.ITHILDIN_INFRA_INVENTORY = "off";
