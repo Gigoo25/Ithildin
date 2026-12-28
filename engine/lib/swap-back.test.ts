@@ -1,5 +1,5 @@
 import { describe, expect, it, test } from "bun:test";
-import { redactText } from "../core.ts";
+import { aliases, redactText } from "../core.ts";
 import { AliasBook } from "./aliases.ts";
 import { planSwapBack } from "./swap-back.ts";
 
@@ -489,5 +489,17 @@ describe("a value written after an escaped break", () => {
   test("leaves a Windows path's name as it was read before", () => {
     const path = "C:\\Users\\tariqmensah\\notes";
     expect(redactText(path).text).not.toContain("tariqmensah");
+  });
+});
+
+describe("a match ends where its value does", () => {
+  test.each([
+    "coordinates 69.113685, -44.293714 coordinates 45.565850, -75.644846",
+    "coordinates 41.113685, -74.293714 then",
+    "12 Main Street.service",
+  ])("comes back whole: %s", (text) => {
+    const sent = redactText(text).text;
+    expect(sent).not.toBe(text);
+    expect(planSwapBack("reply", sent, aliases(), false).input).toBe(text);
   });
 });

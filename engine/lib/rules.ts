@@ -1656,8 +1656,8 @@ const LOCAL_RULES: Rule[] = [
     // Not inside a longer run of numbers: SVG path data and colour triples
     // ({0.313725, 0.478431, 0.721569}) are not locations.
     regex: new RegExp(
-      String.raw`(?<![\d.][\s,;]*-?)\b(-?\d{1,3}(?:\.\d+)?)\s*°?\s*([NS])?[\s,;]+` +
-        String.raw`(-?\d{1,3}(?:\.\d+)?)\s*°?\s*([EW])?\b` +
+      String.raw`(?<![\d.][\s,;]*-?)\b(-?\d{1,3}(?:\.\d+)?)(?:\s*°)?(?:\s*([NS]))?[\s,;]+` +
+        String.raw`(-?\d{1,3}(?:\.\d+)?)(?:\s*°)?(?:\s*([EW]))?\b` +
         String.raw`(?![\s,;]*-?\.?\d)`,
       "gi",
     ),
@@ -1750,7 +1750,7 @@ const LOCAL_RULES: Rule[] = [
         String.raw`(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|` +
         String.raw`Circle|Cir|Parkway|Pkwy|Terrace|Ter|Place|Pl|Plaza|Plz|Way|Trail|Trl|` +
         String.raw`Highway|Hwy|Alley|Aly|Turnpike|Tpke|Freeway|Fwy|Expressway|Expy|` +
-        String.raw`Crossing|Xing|Heights|Hts|Landing|Lndg|Square|Sq)\.?` +
+        String.raw`Crossing|Xing|Heights|Hts|Landing|Lndg|Square|Sq)(?:\.(?![A-Za-z0-9]))?` +
         String.raw`(?:,?[^\S\t\r\n]+(?:Apt|Apartment|Suite|Ste|Unit|Bldg|Floor|Fl|#)\.?` +
         String.raw`[^\S\t\r\n]*[A-Za-z0-9-]+)?\b`,
       "g",
