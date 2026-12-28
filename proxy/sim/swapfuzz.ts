@@ -13,11 +13,11 @@ import { planSwapBack } from "../../engine/lib/swap-back.ts";
 import { aliases, setAliasBook } from "../../engine/core.ts";
 import { AliasBook } from "../../engine/lib/aliases.ts";
 import { Random } from "./random.ts";
+import { cap, RENDERINGS } from "./renderings.ts";
 import { option } from "./trials.ts";
 
 const SYLLABLES = ["ba", "ke", "stra", "lo", "vin", "dor", "mi", "quo", "zet", "pha", "run", "tel"];
 const word = (r: Random) => Array.from({ length: r.int(2, 3) }, () => r.pick(SYLLABLES)).join("");
-const cap = (w: string) => w[0]!.toUpperCase() + w.slice(1);
 
 function identity(r: Random) {
   const [user, host, box, domain, owner] = [word(r), word(r), word(r), word(r), word(r)];
@@ -48,36 +48,6 @@ const valuesOf = (id: Identity) => [
   ...id.sshHostNames,
   ...id.gitOwners,
   ...id.tailnetNames,
-];
-
-// How a value turns up in text.
-const RENDERINGS: Array<[string, (v: string) => string]> = [
-  ["plain", (v) => v],
-  ["sentence", (v) => `the value is ${v}.`],
-  ["quoted", (v) => `x = "${v}"`],
-  ["single", (v) => `'${v}'`],
-  ["backtick", (v) => `see \`${v}\` here`],
-  ["json", (v) => JSON.stringify({ name: v, list: [v] })],
-  ["json-nested", (v) => JSON.stringify({ body: JSON.stringify({ name: v }) })],
-  ["upper", (v) => v.toUpperCase()],
-  ["lower", (v) => v.toLowerCase()],
-  ["capital", (v) => cap(v)],
-  ["suffix", (v) => `${v}-backup`],
-  ["prefix", (v) => `old-${v}`],
-  ["underscore", (v) => `${v}_data`],
-  ["dotted", (v) => `${v}.service`],
-  ["at", (v) => `root@${v}:/var/log`],
-  ["url", (v) => `https://${v}/a?b=1`],
-  ["urlpath", (v) => `https://example.com/${v}/x`],
-  ["path", (v) => `/srv/${v}/file.txt`],
-  ["flag", (v) => `--host=${v}`],
-  ["env", (v) => `HOST=${v}`],
-  ["percent", (v) => encodeURIComponent(v)],
-  ["escaped", (v) => v.replace(/[.-]/g, "\\$&")],
-  ["newline-escape", (v) => `a\\n${v}\\tb`],
-  ["possessive", (v) => `${v}'s files`],
-  ["markdown", (v) => `**${v}** and _${v}_ and [${v}](x)`],
-  ["twice", (v) => `${v} ${v},${v};${v}`],
 ];
 
 const LOCAL: Array<[string, (t: string) => unknown, (i: unknown) => unknown]> = [

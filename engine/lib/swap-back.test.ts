@@ -1,4 +1,5 @@
-import { expect, it } from "bun:test";
+import { describe, expect, it, test } from "bun:test";
+import { redactText } from "../core.ts";
 import { AliasBook } from "./aliases.ts";
 import { planSwapBack } from "./swap-back.ts";
 
@@ -468,4 +469,25 @@ it("swaps back a stand-in written straight after an escaped newline or tab", () 
     const swap = planSwapBack("write", { content: text }, aliasBook, false);
     expect(swap.input).toEqual({ content: `a${escape}ZQXLAB-KWVRT7${escape}b` });
   }
+});
+
+describe("a value written after an escaped break", () => {
+  test.each([
+    ["key AKIA", "QZ7XKPLMNB3RTWVE"],
+    ["4339 8649 ", "5435 0834"],
+  ])("is masked: %s…", (head, tail) => {
+    const value = head.replace("key ", "") + tail;
+    for (const escape of ["\\n", "\\t", "\\r", "\\\\n"])
+      expect(redactText(`x${escape}${value} y`).text).not.toContain(value);
+  });
+
+  test("is masked when the break is all that parts it from its label", () => {
+    const text = "server ip\\n85.15.65.28";
+    expect(redactText(text).text).not.toContain("85.15.65.28");
+  });
+
+  test("leaves a Windows path's name as it was read before", () => {
+    const path = "C:\\Users\\tariqmensah\\notes";
+    expect(redactText(path).text).not.toContain("tariqmensah");
+  });
 });

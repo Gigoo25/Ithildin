@@ -2302,12 +2302,39 @@ export function scan(
   );
 }
 
+// A newline or tab written out as an escape ends a word, though \b sees its
+// letter and the value's first character as one: `\nAKIA…` was sent as it was.
+const WRITTEN_BREAK = /\\+[ntr]/g;
+// The last text blanked, since every rule asks about the same one in turn.
+let blanked = { text: "", view: "" };
+
+function withoutWrittenBreaks(text: string): string {
+  if (text !== blanked.text)
+    blanked = { text, view: text.replace(WRITTEN_BREAK, (run) => "\n".repeat(run.length)) };
+  return blanked.view;
+}
+
 // One rule's matches over the text: pure over (rule, text) with no budget
 // state, so the whole-text and windowed drivers share it. A poisoned rule
 // trips only itself here. Each driver decides what a trip means.
+//
+// A second reading, with written breaks as real ones, only ever adds findings: a
+// path such as C:\Users\nick still reads as written in the first.
 function scanRule(rule: Rule, text: string): LocatedFinding[] {
+  const findings = scanView(rule, text, text);
+  const view = withoutWrittenBreaks(text);
+  if (view === text) return findings;
+  for (const found of scanView(rule, text, view))
+    if (!findings.some((had) => found.start < had.end && had.start < found.end))
+      findings.push(found);
+  return findings.sort((a, b) => a.start - b.start);
+}
+
+// The rule's matches in `view`, which is `text` or a same-length reading of it;
+// a finding has to stand in `text` itself.
+function scanView(rule: Rule, text: string, view: string): LocatedFinding[] {
   const findings: LocatedFinding[] = [];
-  for (const match of text.matchAll(rule.regex)) {
+  for (const match of view.matchAll(rule.regex)) {
     const secretValue = rule.secretGroup != null ? match[rule.secretGroup] : match[0];
 
     if (!secretValue) continue;
@@ -2318,14 +2345,14 @@ function scanRule(rule: Rule, text: string): LocatedFinding[] {
     // of real infrastructure — is outside the capture.
     const matchStart = match.index ?? 0;
     const matchEnd = matchStart + match[0].length;
-    const following = text.slice(matchEnd, matchEnd + 64);
-    const preceding = text.slice(Math.max(0, matchStart - 64), matchStart);
+    const following = view.slice(matchEnd, matchEnd + 64);
+    const preceding = view.slice(Math.max(0, matchStart - 64), matchStart);
     if (!secretShaped(rule, secretValue, match, { preceding, following })) continue;
     if (isMisread(rule.id, secretValue, match[0], { preceding, following })) continue;
     if (rule.entropyThreshold != null && entropy(secretValue) < rule.entropyThreshold) continue;
     if (rule.validate != null && !rule.validate(secretValue, match)) continue;
 
-    const score = contextScore(rule, text, matchStart, matchEnd);
+    const score = contextScore(rule, view, matchStart, matchEnd);
     if (score === undefined) continue;
 
     const span = matchSpan(rule, match, matchStart, matchEnd);
