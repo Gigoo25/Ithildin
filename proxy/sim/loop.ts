@@ -151,6 +151,12 @@ interface Source {
 // on leaves every other choice of a seed as it was.
 const STARVE = process.env.ITHILDIN_SIM_STARVE === "1";
 
+// A starved scan withholds what it could not finish, and a later full scan
+// sends it: a change the proxy makes on purpose.
+const withheld = (text: string) => text.split("[ithildin: omitted ").length - 1;
+const recovered = (before: unknown, after: unknown) =>
+  STARVE && withheld(JSON.stringify(after) ?? "") < withheld(JSON.stringify(before) ?? "");
+
 class Live implements Source {
   readonly tape: Sent[] = [];
   private load: Random;
@@ -524,8 +530,11 @@ function prefix(run: Run, raw: Fields, seen: Seen, lines: string[]): void {
   if (lines.some((line) => / step=/.test(line))) breaks.step++;
   else if (typedAt(format, before.raw) !== typedAt(format, raw)) breaks.typed++;
   else {
+    const was = partValue(format, before.seen.body, at);
+    const now = partValue(format, seen.body, at);
+    if (recovered(was, now)) return;
     breaks.unexplained++;
-    const detail = where(partValue(format, before.seen.body, at), partValue(format, seen.body, at));
+    const detail = where(was, now);
     find(run, "prefix", `part ${at} changed with no step and no new prompt: ${detail}`);
   }
 }
@@ -587,7 +596,7 @@ async function sendAll(run: Run, { path, headers, body: raw, fail, retry }: Sent
   for (const copy of copies) {
     leaks(run, copy);
     restores(run, copy);
-    if (prompt(copy) !== prompt(copies[0]!))
+    if (prompt(copy) !== prompt(copies[0]!) && !recovered(copies[0]!.body, copy.body))
       find(run, "retry", "the same request forwarded different bytes");
   }
   const seen = copies.at(-1)!;
