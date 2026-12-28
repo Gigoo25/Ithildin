@@ -2302,31 +2302,42 @@ export function scan(
   );
 }
 
-// A newline or tab written out as an escape ends a word, though \b sees its
-// letter and the value's first character as one: `\nAKIA…` was sent as it was.
+// What ends a word though \b reads on: a newline or tab written out as an
+// escape (`\nAKIA…` was sent as it was), and the underscore, as in `_name_`
+// and `name_data`.
 const WRITTEN_BREAK = /\\+[ntr]/g;
-// The last text blanked, since every rule asks about the same one in turn.
-let blanked = { text: "", view: "" };
+const UNDERSCORES = /_+/g;
+// The readings of the last text, since every rule asks about the same one.
+let readings = { text: "", broken: "", spaced: "" };
 
-function withoutWrittenBreaks(text: string): string {
-  if (text !== blanked.text)
-    blanked = { text, view: text.replace(WRITTEN_BREAK, (run) => "\n".repeat(run.length)) };
-  return blanked.view;
+function readingsOf(text: string): typeof readings {
+  if (text !== readings.text) {
+    const broken = text.replace(WRITTEN_BREAK, (run) => "\n".repeat(run.length));
+    const spaced = broken.replace(UNDERSCORES, (run) => " ".repeat(run.length));
+    readings = { text, broken, spaced };
+  }
+  return readings;
 }
 
 // One rule's matches over the text: pure over (rule, text) with no budget
 // state, so the whole-text and windowed drivers share it. A poisoned rule
 // trips only itself here. Each driver decides what a trip means.
 //
-// A second reading, with written breaks as real ones, only ever adds findings: a
-// path such as C:\Users\nick still reads as written in the first.
+// The other readings only ever add findings: a path such as C:\Users\nick,
+// or a key with underscores in it, still reads as written in the first. The
+// underscore one is for personal data touching one: read everywhere, it turns
+// `job_id` and `empty_input` into words that say something else.
 function scanRule(rule: Rule, text: string): LocatedFinding[] {
   const findings = scanView(rule, text, text);
-  const view = withoutWrittenBreaks(text);
-  if (view === text) return findings;
-  for (const found of scanView(rule, text, view))
-    if (!findings.some((had) => found.start < had.end && had.start < found.end))
-      findings.push(found);
+  const { broken, spaced } = readingsOf(text);
+  const add = (view: string, wanted: (found: LocatedFinding) => boolean) => {
+    for (const found of scanView(rule, text, view))
+      if (wanted(found) && !findings.some((had) => found.start < had.end && had.start < found.end))
+        findings.push(found);
+  };
+  if (broken !== text) add(broken, () => true);
+  if (rule.category === "pii" && spaced !== broken)
+    add(spaced, ({ start, end }) => text[start - 1] === "_" || text[end] === "_");
   return findings.sort((a, b) => a.start - b.start);
 }
 

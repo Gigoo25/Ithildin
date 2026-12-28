@@ -503,3 +503,11 @@ describe("a match ends where its value does", () => {
     expect(planSwapBack("reply", sent, aliases(), false).input).toBe(text);
   });
 });
+
+describe("a value beside an underscore", () => {
+  test.each(["_123-45-6789_", "123-45-6789_data", "user_123-45-6789"])("is masked: %s", (text) => {
+    const sent = redactText(text).text;
+    expect(sent).not.toContain("123-45-6789");
+    expect(planSwapBack("reply", sent, aliases(), false).input).toBe(text);
+  });
+});
