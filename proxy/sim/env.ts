@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NAMES_LISTED } from "./canaries.ts";
 
 const given = process.env.ITHILDIN_SIM_DIR;
 export const SIM_DIR = given ?? mkdtempSync(join(tmpdir(), "ithildin-sim-"));
@@ -19,9 +20,6 @@ if (!given) process.on("exit", () => rmSync(SIM_DIR, { recursive: true, force: t
 mkdirSync(join(SIM_DIR, "state"), { recursive: true });
 process.env.XDG_STATE_HOME = join(SIM_DIR, "state");
 process.env.XDG_CONFIG_HOME = join(SIM_DIR, "config");
-// Invented names, listed as a user lists their own: a bare word is what a
-// boundary bug lets through or fails to restore.
-export const NAMES_LISTED = ["vhaldorsen", "quillfeather", "brassmoor"];
 process.env.ITHILDIN_CONFIG = join(SIM_DIR, "config.json");
 writeFileSync(
   process.env.ITHILDIN_CONFIG,

@@ -8,8 +8,11 @@
 // to catching that value everywhere else: a value caught alone and missed in
 // a tool output or a JSON file is a context bug, not a missing rule.
 
-import { NAMES_LISTED } from "./env.ts";
 import { Random } from "./random.ts";
+
+// Invented names the sim lists as a user lists their own: a bare word is what
+// a boundary bug lets through or fails to restore.
+export const NAMES_LISTED = ["vhaldorsen", "quillfeather", "brassmoor"];
 
 export type Kind =
   | "anthropic-key"
