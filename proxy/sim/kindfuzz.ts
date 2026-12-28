@@ -92,6 +92,12 @@ function fresh(seed: number): void {
   setAliasBook(new AliasBook(Buffer.alloc(32, seed % 251)));
 }
 
+// Forms that put the value inside a word or an address: a label cannot go there
+// with it, so a kind that needs one is not written those ways.
+const INSIDE = new Set(
+  "url urlpath path flag env at prefix suffix dotted percent escaped".split(" "),
+);
+
 interface Finding {
   group: string;
   detail: string;
@@ -113,7 +119,10 @@ function trial(kind: string, seed: number, found: Finding[]): number {
     found.push({ group: `unsampled ${kind}`, detail: KINDS[kind]! });
     return 0;
   }
+  let cases = 0;
   for (const [form, render] of RENDERINGS) {
+    if (made.label && INSIDE.has(form)) continue;
+    cases++;
     fresh(seed);
     // The label travels with the value, as in the text a person writes.
     const text = render(made.label + made.value);
@@ -130,7 +139,7 @@ function trial(kind: string, seed: number, found: Finding[]): number {
     if (back !== text && !sent.includes("REDACTED"))
       found.push({ group: `roundtrip ${kind} / ${form}`, detail: `${detail} -> ${String(back)}` });
   }
-  return RENDERINGS.length;
+  return cases;
 }
 
 const seeds = Number(option("seeds") ?? 20);

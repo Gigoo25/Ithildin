@@ -2307,14 +2307,17 @@ export function scan(
 // and `name_data`.
 const WRITTEN_BREAK = /\\+[ntr]/g;
 const UNDERSCORES = /_+/g;
+// One opening a word, as markdown italics do, hides a label: `_username: x_`.
+const OPENING_UNDERSCORES = /(?<![\p{L}\p{N}_])_+(?=\p{L})/gu;
 // The readings of the last text, since every rule asks about the same one.
-let readings = { text: "", broken: "", spaced: "" };
+let readings = { text: "", broken: "", spaced: "", opened: "" };
 
 function readingsOf(text: string): typeof readings {
   if (text !== readings.text) {
     const broken = text.replace(WRITTEN_BREAK, (run) => "\n".repeat(run.length));
     const spaced = broken.replace(UNDERSCORES, (run) => " ".repeat(run.length));
-    readings = { text, broken, spaced };
+    const opened = broken.replace(OPENING_UNDERSCORES, (run) => " ".repeat(run.length));
+    readings = { text, broken, spaced, opened };
   }
   return readings;
 }
@@ -2329,7 +2332,7 @@ function readingsOf(text: string): typeof readings {
 // `job_id` and `empty_input` into words that say something else.
 function scanRule(rule: Rule, text: string): LocatedFinding[] {
   const findings = scanView(rule, text, text);
-  const { broken, spaced } = readingsOf(text);
+  const { broken, spaced, opened } = readingsOf(text);
   const add = (view: string, wanted: (found: LocatedFinding) => boolean) => {
     for (const found of scanView(rule, text, view))
       if (wanted(found) && !findings.some((had) => found.start < had.end && had.start < found.end))
@@ -2338,6 +2341,7 @@ function scanRule(rule: Rule, text: string): LocatedFinding[] {
   if (broken !== text) add(broken, () => true);
   if (rule.category === "pii" && spaced !== broken)
     add(spaced, ({ start, end }) => text[start - 1] === "_" || text[end] === "_");
+  if (rule.category === "pii" && opened !== broken) add(opened, () => true);
   return findings.sort((a, b) => a.start - b.start);
 }
 

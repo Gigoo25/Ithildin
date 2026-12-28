@@ -492,6 +492,10 @@ describe("a value written after an escaped break", () => {
   });
 });
 
+it("reads a label behind an italic underscore", () => {
+  expect(redactText("_username: qzlmtovk").text).not.toContain("qzlmtovk");
+});
+
 describe("a match ends where its value does", () => {
   test.each([
     "coordinates 69.113685, -44.293714 coordinates 45.565850, -75.644846",
