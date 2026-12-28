@@ -266,7 +266,7 @@ const SCENARIOS: Scenario[] = [
     },
   ],
   [
-    "6MB-bodies",
+    "2MB-bodies",
     async (base) => {
       mode = "ok";
       const big = "const value = compute(input);\n".repeat(60_000);
