@@ -309,7 +309,7 @@ export function collectRuntimeIdentity(identity: RuntimeIdentity): InventoryEntr
     const v = usableLiteral(literal);
     if (!v || seen.has(v)) return;
     seen.add(v);
-    out.push({ id, literal: v, match, caseSensitive: true });
+    out.push({ id, literal: v, match, caseSensitive: false });
   };
 
   add("runtime-user", identity.username);
