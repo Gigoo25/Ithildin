@@ -536,3 +536,29 @@ test("reads S3:// and a title in capitals, and leaves MS SQL alone", () => {
   expect(redactText("DR. NSTTIS BSTPRINV").text).not.toContain("BSTPRINV");
   expect(redactText("MS SQL Server").text).toBe("MS SQL Server");
 });
+
+describe("details typed in an unusual case", () => {
+  test.each([
+    ["full name: quodor zetquotel", "quodor zetquotel"],
+    ["see dr. john zetquotel today", "john zetquotel"],
+    ["445 jgpvboi street", "jgpvboi"],
+    ["S3://GIFEZZKO-FVZTLO", "GIFEZZKO"],
+    ["445 JGPVBOI STREET", "JGPVBOI"],
+    ["USERNAME: LDTOFBZV", "LDTOFBZV"],
+    ["hostname: ldtofbz65_data", "ldtofbz65"],
+    ["national insurance hb 92 81 11 c", "hb 92 81 11 c"],
+  ])("masks and restores %s", (text, value) => {
+    const sent = redactText(text).text;
+    expect(sent).not.toContain(value);
+    expect(planSwapBack("reply", sent, aliases(), false).input).toBe(text);
+  });
+  test.each([
+    "the full name: field is required",
+    "ask the dr. will know more",
+    "it takes 100 miles of road",
+    "USERNAME: REQUIRED",
+    "USER: MAX_RETRIES",
+    "hostname: get_hostname",
+    "ab 12 34 56 c",
+  ])("leaves %s alone", (text) => expect(redactText(text).text).toBe(text));
+});

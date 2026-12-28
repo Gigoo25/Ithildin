@@ -167,6 +167,16 @@ export const CONTEXT_RULES: RuleConfig[] = [
     category: "pii",
   },
   {
+    // Lowercase reads like a hex dump, so it takes its label.
+    id: "pii-nino-uk-lowercase",
+    description: "UK National Insurance number in lowercase",
+    regex: String.raw`\b[a-z]{2}[ \t]?\d{2}[ \t]?\d{2}[ \t]?\d{2}[ \t]?[a-d]\b`,
+    validate: "nino-uk",
+    requireContext: true,
+    contextWords: ["insurance", "nino"],
+    category: "pii",
+  },
+  {
     id: "docker-hub-pat",
     description: "Docker Hub personal access token",
     regex: String.raw`(?<![A-Za-z0-9_])dckr_pat_[A-Za-z0-9_-]{27,256}(?![A-Za-z0-9_-])`,

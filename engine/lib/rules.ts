@@ -1278,6 +1278,13 @@ const LOCAL_RULES: Rule[] = [
     category: "pii",
   },
   {
+    id: "pii-s3-bucket-capitals",
+    description: "S3 bucket in an s3:// URI typed in capitals",
+    regex: /\bS3:\/\/([A-Z0-9][A-Z0-9.-]{1,61}[A-Z0-9])(?![A-Za-z0-9])/g,
+    secretGroup: 1,
+    category: "pii",
+  },
+  {
     id: "pii-s3-bucket-host",
     description: "S3 bucket in a bucket hostname",
     regex: /\b([a-z0-9][a-z0-9-]{1,61}[a-z0-9])\.s3[.-](?:[a-z0-9-]+\.)*amazonaws\.com\b/g,
@@ -1750,6 +1757,69 @@ const LOCAL_RULES: Rule[] = [
     ),
     category: "pii",
   },
+  // The same values typed in an unusual case. Each is narrower than its
+  // sibling above, so that prose and code in that case stay as written.
+  {
+    id: "pii-labeled-name-lowercase",
+    description: "Personal name in lowercase behind a full-name label",
+    regex:
+      /\bfull name["']?\s*[:=]\s*["']?([a-z]{2,24} [a-z]{2,24})(?=["'.,;]?[ \t]*(?:\r|\n|$))/gi,
+    secretGroup: 1,
+    validate: (value: string) =>
+      value === value.toLowerCase() &&
+      !value.split(" ").some((word) => /^(?:the|a|an|of|is|not|your|their|and|or)$/.test(word)),
+    category: "pii",
+  },
+  {
+    id: "pii-titled-name-lowercase",
+    description: "Personal name in lowercase behind a dotted title",
+    regex: /\b(?:mr|mrs|ms|dr|prof)\. ([a-z]{2,24} [a-z]{2,24})\b/g,
+    secretGroup: 1,
+    validate: (value: string) => {
+      const [first, second] = value.split(" ");
+      // "ask the dr. will know": a first name that is also a verb.
+      if (/^(?:will|may|can|would|could|should|must|might)$/.test(first!)) return false;
+      return FIRST_NAMES.has(first!) && !COMMON_SECOND_WORDS.has(second!);
+    },
+    category: "pii",
+  },
+  {
+    id: "pii-street-address-any-case",
+    description: "Street address written in one case",
+    regex: new RegExp(
+      String.raw`\b\d{2,5} (?:[a-z]{3,24} ){1,2}(?:street|avenue|road|boulevard)` +
+        String.raw`(?=["'.,;]?[ \t]*(?:\r|\n|$))`,
+      "gi",
+    ),
+    validate: (value: string) =>
+      (value === value.toLowerCase() || value === value.toUpperCase()) &&
+      !/ (?:the|a|an|of|in|on|per|to|for) /i.test(value),
+    category: "pii",
+  },
+  {
+    // A whole line, no underscore: `USER: MAX_RETRIES` is a constant.
+    id: "pii-labeled-user-capitals",
+    description: "Username in capitals on a USERNAME line",
+    regex: /^[ \t]*USERNAME:[ \t]*([A-Z][A-Z0-9.-]{2,31})[ \t]*\r?$/gm,
+    secretGroup: 1,
+    validate: (value: string) => {
+      const lower = value.toLowerCase();
+      return (
+        !PLACEHOLDER_NAMES.test(lower) &&
+        !TYPE_NAMES.test(lower) &&
+        !/^(?:required|optional|string|null|none|admin|root|user|name|invalid|missing)$/.test(lower)
+      );
+    },
+    category: "pii",
+  },
+  {
+    // A digit sets a machine's name apart from a variable such as `get_host`.
+    id: "pii-labeled-host-suffixed",
+    description: "Hostname with a suffix after an underscore",
+    regex: /\bhostname["']?\s*[:=]\s*["']?([a-z]{2,32}\d{1,4})(?=_[a-z])/gi,
+    secretGroup: 1,
+    category: "pii",
+  },
   {
     id: "pii-street-address",
     // Spaces only: a tab or line break is a column or row edge (a date
@@ -1991,6 +2061,7 @@ const BUILTIN_PREFILTERS: Readonly<Record<string, readonly string[]>> = {
   "pii-11070-identifier": ["11070"],
   "pii-bank-account-prefix": ["8158", "8282"],
   "pii-s3-bucket": ["s3://", "S3://"],
+  "pii-s3-bucket-capitals": ["S3://"],
   "pii-s3-bucket-host": [".s3"],
   "pii-po-box": ["box"],
   "pii-email": ["@"],

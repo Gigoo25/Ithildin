@@ -60,7 +60,7 @@ export function isCustomerNumber(value: string): boolean {
 // HMRC excludes these letters and prefixes from issued National Insurance
 // numbers. Checking them avoids treating arbitrary spaced identifiers as PII.
 export function isNationalInsurance(value: string): boolean {
-  const compact = value.replace(/[ \t]/g, "");
+  const compact = value.replace(/[ \t]/g, "").toUpperCase();
   return (
     /^[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z]\d{6}[A-D]$/.test(compact) &&
     !/^(?:BG|GB|KN|NK|NT|TN|ZZ)/.test(compact)
