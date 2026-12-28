@@ -1547,8 +1547,7 @@ export class AliasBook {
       // The stand-in ending .1 also starts .10 in its /24: a whole address of
       // its own, not a mangled one.
       if (addresses.some((span) => span.start <= start && span.end >= end)) continue;
-      if (/[A-Za-z0-9]/.test(text[start - 1] ?? "") || /[A-Za-z0-9]/.test(text[end] ?? ""))
-        glued.push({ start, end });
+      if (insideWord(text, start) || WORD_CHAR.test(text[end] ?? "")) glued.push({ start, end });
     }
     return found.filter(
       (span) => !glued.some((range) => span.start < range.end && span.end > range.start),
@@ -1739,8 +1738,7 @@ class WordIndex {
     if (this.known.size === 0) return;
     let at = 0;
     while (at < text.length) {
-      const end =
-        whole && WORD_CHAR.test(text[at - 1] ?? "") ? undefined : this.longestAt(text, at, whole);
+      const end = whole && insideWord(text, at) ? undefined : this.longestAt(text, at, whole);
       if (end === undefined) {
         at++;
         continue;
@@ -1770,6 +1768,13 @@ class WordIndex {
 }
 
 const WORD_CHAR = /[A-Za-z0-9]/;
+
+// Whether a word starting at `at` is the tail of a longer one. The n of a
+// written-out \n (or \t, \r) is not: a value there stayed a stand-in.
+function insideWord(text: string, at: number): boolean {
+  if (!WORD_CHAR.test(text[at - 1] ?? "")) return false;
+  return !(text[at - 2] === "\\" && /[ntr]/.test(text[at - 1]!));
+}
 
 // A name, an email address, or a dotted/dashed word, taken whole.
 const WORD = "[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?";

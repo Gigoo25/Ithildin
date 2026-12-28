@@ -459,3 +459,13 @@ it("swaps IPv6 and MAC stand-ins back in another case, separator or /64 form", (
   const upper = aliasBook.standIn("pii-mac", ["A4", "83", "E7", "12", "34", "60"].join(":"));
   expect(swapped(upper.toLowerCase(), aliasBook).content).toBe("a4:83:e7:12:34:60");
 });
+
+it("swaps back a stand-in written straight after an escaped newline or tab", () => {
+  const aliasBook = book();
+  const standIn = aliasBook.standIn("pii-inventory-runtime-host", "ZQXLAB-KWVRT7");
+  for (const escape of ["\\n", "\\t", "\\r"]) {
+    const text = `a${escape}${standIn}${escape}b`;
+    const swap = planSwapBack("write", { content: text }, aliasBook, false);
+    expect(swap.input).toEqual({ content: `a${escape}ZQXLAB-KWVRT7${escape}b` });
+  }
+});

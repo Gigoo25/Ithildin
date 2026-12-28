@@ -280,7 +280,10 @@ export function compileInventoryEntry(entry: unknown): Rule {
   const body =
     spaced === undefined ? escapeRegExp(literal) : `(?:${escapeRegExp(literal)}|${spaced})`;
   // Unicode letter/number/underscore boundaries, not ASCII-only \b.
-  const source = match === "token" ? `(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])` : body;
+  // The n of a written-out \\n (or \\t, \\r) is no part of the word after it.
+  // inventoryLiterals() reads a token rule from how this source begins.
+  const source =
+    match === "token" ? `(?<![\\p{L}\\p{N}_](?<!\\\\[ntr]))${body}(?![\\p{L}\\p{N}_])` : body;
   return {
     id: `${INVENTORY_ID_PREFIX}${id}`,
     description: `Private inventory "${id}" (exact match)`,
