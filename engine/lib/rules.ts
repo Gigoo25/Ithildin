@@ -279,11 +279,12 @@ export function compileInventoryEntry(entry: unknown): Rule {
   const spaced = spacedSource(literal);
   const body =
     spaced === undefined ? escapeRegExp(literal) : `(?:${escapeRegExp(literal)}|${spaced})`;
-  // Unicode letter/number/underscore boundaries, not ASCII-only \b.
+  // Unicode letter/number boundaries, not ASCII-only \b. An underscore ends
+  // a word here: `name_data` carries the name.
   // The n of a written-out \\n (or \\t, \\r) is no part of the word after it.
   // inventoryLiterals() reads a token rule from how this source begins.
   const source =
-    match === "token" ? `(?<![\\p{L}\\p{N}_](?<!\\\\[ntr]))${body}(?![\\p{L}\\p{N}_])` : body;
+    match === "token" ? `(?<![\\p{L}\\p{N}](?<!\\\\[ntr]))${body}(?![\\p{L}\\p{N}])` : body;
   return {
     id: `${INVENTORY_ID_PREFIX}${id}`,
     description: `Private inventory "${id}" (exact match)`,
@@ -1075,6 +1076,15 @@ const LOCAL_RULES: Rule[] = [
     category: "secret",
   },
   {
+    // In a URL or after user@, four numbers are an address, not a version.
+    id: "pii-ipv4-public-authority",
+    description: "Public IPv4 Address in a URL or after user@",
+    regex: /(?<=:\/\/|@)\d{1,3}(?:\.\d{1,3}){3}(?![\w-]|\.\d)/g,
+    validate: (value: string) =>
+      value.split(".").every((octet) => Number(octet) <= 255) && !isReservedIpv4(value),
+    category: "pii",
+  },
+  {
     // The default's words, "ip" and "ipv4", are whole words: a label that
     // holds one (server_ip=) or an address named by what it is (host, server)
     // was not context. The octet check keeps a version number out.
@@ -1263,7 +1273,7 @@ const LOCAL_RULES: Rule[] = [
   {
     id: "pii-s3-bucket",
     description: "S3 bucket in an s3:// URI",
-    regex: /\bs3:\/\/([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])/g,
+    regex: /\b[sS]3:\/\/([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])/g,
     secretGroup: 1,
     category: "pii",
   },
@@ -1396,7 +1406,7 @@ const LOCAL_RULES: Rule[] = [
   {
     id: "pii-uk-postcode",
     description: "UK Postcode (context-gated)",
-    regex: /\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[ABD-HJLNP-UW-Z]{2}\b/g,
+    regex: /\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[ABD-HJLNP-UW-Z]{2}\b/gi,
     requireContext: true,
     contextWords: ["postcode", "post code", "postal", "address", "uk", "london", "manchester"],
     category: "pii",
@@ -1413,7 +1423,7 @@ const LOCAL_RULES: Rule[] = [
   {
     id: "pii-in-pan",
     description: "Indian Permanent Account Number (context-gated)",
-    regex: /\b[A-Z]{5}\d{4}[A-Z]\b/g,
+    regex: /\b[A-Z]{5}\d{4}[A-Z]\b/gi,
     requireContext: true,
     contextWords: ["pan", "pan_number", "permanent account", "income tax", "aadhaar"],
     category: "pii",
@@ -1601,7 +1611,8 @@ const LOCAL_RULES: Rule[] = [
     id: "pii-titled-name",
     description: "Personal name behind a title (Mr/Mrs/Ms/Dr/Prof)",
     regex: new RegExp(
-      String.raw`(?:\bMr\.?|\bMrs\.?|\bMs\.?|\bMiss\b|\bDr\.?|\bProf\.?)\s+([A-Z][A-Za-z]{1` +
+      String.raw`(?:\bMr\.?|\bMrs\.?|\bMs\.?|\bMiss\b|\bDr\.?|\bProf\.?|\b(?:MR|MRS|MS` +
+        String.raw`|DR|PROF)\.)\s+([A-Z][A-Za-z]{1` +
         String.raw`,24}(?:[ -][A-Z][A-Za-z'.-]{0,28}[A-Za-z]){0,2})`,
       "g",
     ),
@@ -1799,7 +1810,8 @@ const LOCAL_RULES: Rule[] = [
     // expression (see codeAssignment).
     regex: new RegExp(
       String.raw`(?:\buser(?:name)?|\blogin|` +
-        String.raw`\bowner)["']?\s*[:=]\s*["']?([A-Za-z0-9._-]{3,32})(?![A-Za-z0-9._-]|` +
+        String.raw`\bowner)["']?\s*[:=]\s*["']?([A-Za-z0-9._-]{2,31}[A-Za-z0-9.` +
+        String.raw`-])(?!_*[A-Za-z0-9.-]|` +
         String.raw`[ \t]+[A-Za-z(])`,
       "gi",
     ),
@@ -1831,7 +1843,7 @@ const LOCAL_RULES: Rule[] = [
     // (`host=db1 user=app`): a matched word is masked everywhere after it.
     regex: new RegExp(
       String.raw`(?:\bhost(?:name)?|\bserver|\bmachine)["']?\s*[:=]\s*["']?([A-Za-z0-9]` +
-        String.raw`[A-Za-z0-9-]{0,61}[A-Za-z0-9])(?![\w.\-(<\[])` +
+        String.raw`[A-Za-z0-9-]{0,61}[A-Za-z0-9])(?![A-Za-z0-9\-(<\[]|\.\w|_+\w)` +
         String.raw`(?![ \t]+[A-Za-z](?![\w.-]*\s*[:=]))`,
       "gi",
     ),
@@ -1978,7 +1990,7 @@ const BUILTIN_PREFILTERS: Readonly<Record<string, readonly string[]>> = {
   "pii-postal-jp": ["\u3012"],
   "pii-11070-identifier": ["11070"],
   "pii-bank-account-prefix": ["8158", "8282"],
-  "pii-s3-bucket": ["s3://"],
+  "pii-s3-bucket": ["s3://", "S3://"],
   "pii-s3-bucket-host": [".s3"],
   "pii-po-box": ["box"],
   "pii-email": ["@"],

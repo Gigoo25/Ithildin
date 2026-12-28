@@ -75,7 +75,7 @@ export const CONTEXT_RULES: RuleConfig[] = [
     description: "Date of birth after a localized birth-date label",
     regex:
       `(?<![\\p{L}\\p{N}_])(?:${DOB_LABEL})(?:(?![\\p{L}\\p{N}_])|(?=は))` +
-      `${VALUE_SEPARATOR}(${DATE})(?![\\p{L}\\p{N}/.-])`,
+      `${VALUE_SEPARATOR}(${DATE})(?![\\p{L}\\p{N}/-]|\\.[\\p{L}\\p{N}])`,
     flags: "giu",
     secretGroup: 1,
     category: "pii",

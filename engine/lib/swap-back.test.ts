@@ -515,3 +515,24 @@ describe("a value beside an underscore", () => {
     expect(planSwapBack("reply", sent, aliases(), false).input).toBe(text);
   });
 });
+
+describe("forms the kind fuzzer found sent unmasked", () => {
+  test.each([
+    ["date of birth: 1958-06-17.", "1958-06-17"],
+    ["the value is hostname: ldtofbz65.", "ldtofbz65"],
+    ["_hostname: ldtofbz65_ and more", "ldtofbz65"],
+    ["_username: ldtofbzv_ and more", "ldtofbzv"],
+    ["https://85.15.65.28/a", "85.15.65.28"],
+    ["root@85.15.65.28:/var/log", "85.15.65.28"],
+  ])("masks and restores %s", (text, value) => {
+    const sent = redactText(text).text;
+    expect(sent).not.toContain(value);
+    expect(planSwapBack("reply", sent, aliases(), false).input).toBe(text);
+  });
+});
+
+test("reads S3:// and a title in capitals, and leaves MS SQL alone", () => {
+  expect(redactText("S3://gifezzko-fvztlo").text).not.toContain("gifezzko");
+  expect(redactText("DR. NSTTIS BSTPRINV").text).not.toContain("BSTPRINV");
+  expect(redactText("MS SQL Server").text).toBe("MS SQL Server");
+});

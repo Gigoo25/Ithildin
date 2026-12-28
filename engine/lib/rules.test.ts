@@ -1125,5 +1125,5 @@ describe("rules added at runtime", () => {
 it("finds an inventory word straight after an escaped newline, not inside a word", () => {
   const { regex } = compileInventoryEntry({ id: "h", literal: "zqxlab", match: "token" });
   const found = (text: string) => [...text.matchAll(regex)].length;
-  expect(["a\\nzqxlab", "a\\tzqxlab\\n", "anzqxlab", "a_zqxlab"].map(found)).toEqual([1, 1, 0, 0]);
+  expect(["a\\nzqxlab", "a\\tzqxlab\\n", "anzqxlab", "a_zqxlab"].map(found)).toEqual([1, 1, 0, 1]);
 });

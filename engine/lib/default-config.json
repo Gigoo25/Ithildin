@@ -311,6 +311,7 @@
       "description": "Italian Codice Fiscale",
       "regex": "\\b[A-Z]{6}[0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]\\b",
       "category": "pii",
+      "flags": "gi",
       "validate": "codice-fiscale-it"
     },
     {
@@ -336,6 +337,7 @@
       "description": "Spanish DNI / NIE",
       "regex": "\\b(?:\\d{8}[A-Z]|[XYZ]\\d{7}[A-Z])\\b",
       "category": "pii",
+      "flags": "gi",
       "validate": "dni-nie-es"
     },
     {
