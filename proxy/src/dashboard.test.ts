@@ -577,9 +577,10 @@ describe("dashboard", () => {
         value: "",
         dataset: {},
         style: { setProperty() {} },
-        classList: { add() {}, remove() {}, toggle() {} },
+        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
         append: (...kids: Fake[]) => node.children.push(...kids),
-        appendChild: (kid: Fake) => node.children.push(kid),
+        prepend: (...kids: Fake[]) => node.children.unshift(...kids),
+        appendChild: (kid: Fake) => (node.children.push(kid), kid),
         replaceChildren: (...kids: Fake[]) => (node.children = kids),
         addEventListener: (type: string, listener: () => void) => {
           node["on" + type] = listener;
@@ -672,7 +673,11 @@ describe("dashboard", () => {
       createElement: () => fake(),
       querySelectorAll: () => [],
     };
-    const storage = { getItem: () => null, setItem() {} };
+    const kept = new Map<string, string>();
+    const storage = {
+      getItem: () => null,
+      setItem: (key: string, value: string) => kept.set(key, value),
+    };
     const intervals: (() => Promise<void>)[] = [];
     const window: { getSelection?: () => unknown } = {};
     new Function("document", "fetch", "localStorage", "window", "setInterval", script)(
@@ -687,9 +692,7 @@ describe("dashboard", () => {
     expect(byId("session_title").textContent).toBe("Fix the login");
     // Newest turn first, and only it open.
     const shown = byId("viewer").children;
-    const heads = shown.map((turn) =>
-      [turn.children[0]!, ...turn.children[0]!.children].map((part) => part.textContent),
-    );
+    const heads = shown.map((turn) => turn.children[0]!.children.map((part) => part.textContent));
     expect(heads).toEqual([
       ["Turn 2", "second ask", "latest", ""],
       ["Turn 1", "first ask", "1 tool call \u00b7 1 repeated note hidden", ""],
@@ -710,14 +713,13 @@ describe("dashboard", () => {
       "step call",
       "step prompt",
     ]);
-    // Each says who spoke in a word, not an arrow that reads as a control;
-    // a call's sits in the head it shares with the tool's name.
+    // Each says who spoke in a word; a call's line starts with its tool.
     const label = (step: Fake) => (step.className === "step call" ? step.children[0]! : step);
     const steps = shown[1]!.children.slice(1).filter((step) => step.className !== "step meta");
     expect(steps.map((step) => label(step).children[0]!.textContent)).toEqual([
-      "agent",
-      "tool",
-      "you",
+      "Agent",
+      "Bash",
+      "You",
     ]);
     // A fold the reader opened stays open across the rebuild a new request makes.
     const toggle = (node: Fake, open: boolean) => {
@@ -725,16 +727,33 @@ describe("dashboard", () => {
       (node.ontoggle as () => void)();
     };
     toggle(shown[1]!, true);
-    toggle(shown[1]!.children[3]!.children[1]!, true);
+    toggle(shown[1]!.children[3]!, true);
     toggle(shown[0]!, false);
     (byId("detail_search").oninput as () => void)();
     const again = byId("viewer").children;
     expect(again.map((turn) => turn.open)).toEqual([false, true, false]);
-    expect(again[1]!.children[3]!.children[1]!.open).toBe(true);
+    expect(again[1]!.children[3]!.open).toBe(true);
     // Put back the way the page had it, the choice is forgotten.
     toggle(again[0]!, true);
     (byId("detail_search").oninput as () => void)();
     expect(byId("viewer").children.map((turn) => turn.open)).toEqual([true, true, false]);
+    // The other way round it reads as it was said, turns and what is in them.
+    (byId("order").onclick as () => void)();
+    const said = byId("viewer").children;
+    expect(said.map((turn) => turn.children[0]!.children[0]!.textContent)).toEqual([
+      "Before the first prompt",
+      "Turn 1",
+      "Turn 2",
+    ]);
+    expect(said[1]!.children.slice(1).map((step) => step.className)).toEqual([
+      "step prompt",
+      "step call",
+      "step meta",
+      "step reply",
+    ]);
+    expect(kept.get("ithildin.order")).toBe("oldest");
+    (byId("order").onclick as () => void)();
+    expect(kept.get("ithildin.order")).toBe("newest");
     // The totals are three groups, each with its figures laid out in order.
     const read = (id: string) =>
       byId(id).children.flatMap((child: { textContent: string }) =>
@@ -828,7 +847,7 @@ describe("dashboard", () => {
         "unmasked at messages[0].content (request sent anyway)",
     );
     const flagged = byId("viewer").children.find((turn) => turn.children.includes(reached!))!;
-    expect(flagged.children[0]!.textContent).toBe("Turn 1");
+    expect(flagged.children[0]!.children[0]!.textContent).toBe("Turn 1");
     expect(flagged.open).toBe(true);
     reached = undefined;
     await (alert.onclick as () => Promise<void>)();
@@ -1175,6 +1194,76 @@ describe("dashboard", () => {
     expect(unmarked()).toEqual({ masked: 5 });
   });
 
+  it("lays out a reply's markdown without losing a word or a mark", () => {
+    const pick = (name: string) =>
+      new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`).exec(DASHBOARD_HTML)![0];
+    const constant = (name: string) =>
+      new RegExp(`const ${name} = [^;]*;`).exec(DASHBOARD_HTML)![0];
+    type Node = { tag: string; type?: string; kids: (Node | string)[] };
+    const element = (tag: string) => {
+      const node = { tag, kids: [] as unknown[], dataset: {}, style: {} };
+      const append = (...kids: unknown[]) => void node.kids.push(...kids);
+      const appendChild = (kid: unknown) => (node.kids.push(kid), kid);
+      return Object.assign(node, { append, appendChild });
+    };
+    const { prosePieces, markInto } = new Function(
+      "document",
+      "byClass",
+      [
+        ...["MARKS_MAX", "PREFIX_CHARS", "WORD_CHAR"].map(constant),
+        "const wantIndexes = new WeakMap(); let unmarked = {};",
+        ...["wantIndex", "standsWhole", "standInsIn", "prosePieces", "markInto"].map(pick),
+        "return { prosePieces, markInto };",
+      ].join("\n"),
+    )({ createElement: element }, (tag: string, _: string, text?: string) =>
+      Object.assign(element(tag), text === undefined ? {} : { textContent: text }),
+    );
+    const lay = (text: string, wanted = "db.example.invalid") => {
+      const root = element("div");
+      markInto(root, text, [{ text: wanted, type: "masked" }], "", prosePieces(root, text));
+      const words = (node: Node | string): string =>
+        typeof node === "string"
+          ? node
+          : ((node as unknown as { textContent?: string }).textContent ?? "") +
+            node.kids.map(words).join("");
+      const marks = (node: Node | string): string[] =>
+        typeof node === "string"
+          ? []
+          : node.tag === "mark"
+            ? [words(node)]
+            : node.kids.flatMap(marks);
+      const blocks = root.kids as Node[];
+      return {
+        blocks: blocks.map((block) => [block.tag, words(block)]),
+        marks: blocks.flatMap(marks),
+      };
+    };
+    const fence = "```";
+    expect(
+      lay(
+        `## Why\nIt calls **db.example.invalid** and\nstops.\n- one \`x\`\n2. two\n> said\n` +
+          `${fence}ts\nconst a = 1;\n\n# db.example.invalid\n${fence}\n|a|b|\n|-|-|\nend`,
+      ),
+    ).toEqual({
+      blocks: [
+        ["h4", "Why"],
+        ["p", "It calls db.example.invalid and\nstops."],
+        ["div", "\u2022one x"],
+        ["div", "2.two"],
+        ["blockquote", "said"],
+        ["div", "ts"],
+        ["pre", "const a = 1;\n\n# db.example.invalid"],
+        ["pre", "|a|b|\n|-|-|"],
+        ["p", "end"],
+      ],
+      marks: ["db.example.invalid", "db.example.invalid"],
+    });
+    // A value the markdown cuts in two is marked in both, and one in an
+    // unclosed fence is still there.
+    expect(lay("ask **Ann** Lee", "Ann** Lee").marks).toEqual(["Ann", " Lee"]);
+    expect(lay(`${fence}\ndb.example.invalid`).marks).toEqual(["db.example.invalid"]);
+  });
+
   it("marks a stand-in only where it stands whole, not inside a word", () => {
     const pick = (name: string) =>
       new RegExp(`function ${name}[\\s\\S]*?\\n\\}`).exec(DASHBOARD_HTML)![0];
@@ -1324,7 +1413,8 @@ describe("dashboard", () => {
     expect(DASHBOARD_HTML).toContain("turn = document.createElement('details');");
     // The chevron points the way it will go.
     expect(DASHBOARD_HTML).toContain(".turn:not([open]) .turn_chev::before");
-    expect(DASHBOARD_HTML).toMatch(/\.turn \{[^}]*border-left: 1px solid var\(--edge\)/);
+    // Its head stays in view while the turn is read.
+    expect(DASHBOARD_HTML).toMatch(/\.turn_head \{\s+position: sticky; top: 0;/);
   });
 
   it("leaves Sessions open and Numbers shut, so the sessions read without the totals' bulk", () => {

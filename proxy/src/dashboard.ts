@@ -278,81 +278,102 @@ export const DASHBOARD_HTML = `<!doctype html>
   #viewer.raw {
     font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
   }
-  /* The conversation, set like an agent's terminal. */
-  #viewer:not(.raw) { font: 12.5px/1.5 var(--mono); --label: 60px; }
-  .step { display: flex; gap: 8px; margin: 0 0 8px; }
-  details.step, .step.call { display: block; }
-  /* A folded block says who it came from in the same column as a message. */
-  details.step > summary { min-height: 24px; display: flex; align-items: center; }
-  details.step:not(.out) > summary { gap: 8px; }
-  details.step:not(.out) > .body { margin-left: calc(var(--label) + 8px); }
-  /* Who said it, as a word in its own column: an arrow there read as
-     something to click. */
-  .glyph {
-    flex: none; width: var(--label); color: var(--dim); font-size: 10.5px; line-height: 1.8;
-    text-transform: uppercase; letter-spacing: .08em; user-select: none;
-  }
-  .said, .body { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-  .step.prompt { padding: 6px 8px; border-radius: 4px; background: var(--head); }
-  /* The timeline: each turn on a rail, a star where it starts. */
-  .turn {
-    margin-left: 6px; padding: 0 0 6px 16px; border-left: 1px solid var(--edge);
-  }
-  .turn.latest { border-left-color: var(--silver); }
+  /* The conversation, set to be read: words in the text face at a width the
+     eye can follow, what the tools did in small mono lines between them. */
+  #viewer:not(.raw) { font: 15px/1.6 system-ui, sans-serif; padding: 0 24px 24px; }
+  .turn { max-width: 860px; margin: 0 auto; border-bottom: 1px solid var(--edge); }
+  .turn[open] { padding-bottom: 20px; }
+  /* The head stays in view, so a long turn still says which one it is. */
   .turn_head {
-    display: flex; align-items: center; gap: 8px; margin: 0 0 8px -22px; padding-top: 14px;
-    min-height: 24px; font-size: 12px; font-weight: 600; color: var(--dim);
+    position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; gap: 10px;
+    padding: 10px 0; background: var(--panel); color: var(--dim); font-size: 12px;
+    cursor: pointer;
   }
-  .turn:first-child .turn_head { padding-top: 0; }
-  .turn:not([open]) .turn_head { padding-top: 6px; margin-bottom: 0; }
-  .turn_head::before {
-    content: '\\2022'; width: 11px; line-height: 24px; text-align: center;
-    background: var(--panel); color: var(--dim); font-size: 11px;
-  }
-  .turn_head::after { content: ''; flex: 1; border-top: 1px solid var(--soft); }
-  .turn.latest .turn_head, .turn.latest .turn_head::before {
-    color: var(--silver);
-  }
-  /* A turn folds away on a click of its head; the chevron says it will. */
-  .turn_head { cursor: pointer; }
-  .turn_head:hover { color: var(--ink); }
-  .turn_chev { font-size: 10px; }
-  /* What the turn asked, in the reader's case: the head is caps, this is not. */
-  .turn_gist, .turn_meta {
-    font: 12px var(--mono); letter-spacing: 0; text-transform: none;
+  .turn_head:hover, .turn_head:hover .turn_gist { color: var(--silver); }
+  .turn_name { flex: none; min-width: 48px; font-weight: 600; }
+  .turn.latest .turn_name { color: var(--silver); }
+  .turn_gist {
+    flex: 1; min-width: 0; color: var(--ink); font-size: 14px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .turn_gist { min-width: 0; color: var(--ink); }
   /* An open turn shows its prompt in full; the head repeating it was noise. */
-  .turn[open] .turn_gist { display: none; }
-  .turn_meta { flex: none; }
-  .turn_meta:empty { display: none; }
-  /* A closed turn is one line, so the rail reads as a list of what was asked. */
-  .turn:not([open]) { padding-bottom: 0; }
+  .turn[open] .turn_gist { visibility: hidden; }
+  .turn_meta { flex: none; margin-left: auto; }
+  .turn_chev { font-size: 11px; }
   .turn:not([open]) .turn_chev::before { content: '\\25b8'; }
+
+  .step { margin: 0 0 4px; }
+  .said, .body { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+  /* Who said it, over what they said. */
+  .glyph { color: var(--dim); font-size: 11px; font-weight: 600; user-select: none; }
+  .step.prompt, .step.reply, .step.media { margin: 14px 0; }
+  .step.prompt > .glyph, .step.reply > .glyph { display: block; margin-bottom: 2px; }
+  .step.prompt {
+    padding: 10px 14px; border-radius: 6px; background: var(--head);
+    border-left: 3px solid var(--silver);
+  }
   .step.prompt .glyph { color: var(--silver); }
-  .step.reply .glyph { color: var(--ink); }
-  .step.call .glyph { color: var(--swapped); }
-  .head { display: flex; gap: 8px; }
-  .head b { font-weight: 600; }
-  .args { color: var(--dim); overflow-wrap: anywhere; min-width: 0; }
   .step.media .said { color: var(--dim); font-style: italic; }
+
+  /* A reply's markdown. */
+  .said.prose { white-space: normal; }
+  .prose > * { margin: 0 0 10px; white-space: pre-wrap; }
+  .prose > :last-child { margin-bottom: 0; }
+  .prose h4 { margin-top: 18px; font-size: 16px; line-height: 1.35; color: var(--silver); }
+  .prose > h4:first-child { margin-top: 0; }
+  .prose .item { display: flex; gap: 8px; margin-bottom: 4px; }
+  .prose .item + :not(.item) { margin-top: 12px; }
+  .prose .item > :last-child { min-width: 0; }
+  .prose > .glyph { margin: 12px 0 4px; }
+  .prose .bullet { flex: none; min-width: 14px; color: var(--dim); }
+  .prose blockquote { padding-left: 12px; border-left: 3px solid var(--edge); color: var(--quiet); }
+  .prose code {
+    padding: 1px 4px; border-radius: 3px; background: var(--soft); font: .88em var(--mono);
+  }
+  .prose pre {
+    padding: 10px 12px; overflow-x: auto; white-space: pre; border-radius: 6px;
+    background: var(--bg); font: 12.5px/1.5 var(--mono);
+  }
+
+  /* What happened between the words: one line each, opened for the rest. */
   summary { cursor: pointer; list-style: none; }
   summary::-webkit-details-marker { display: none; }
-  .gist { color: var(--dim); }
-  .held > summary .gist { color: var(--alert); }
-  summary:hover .gist { color: var(--ink); }
-  details.out { margin: 2px 0 0 1.6em; }
+  details.step > summary {
+    display: flex; align-items: baseline; gap: 8px; padding: 3px 8px; min-height: 26px;
+    border-radius: 4px; font-size: 12.5px;
+  }
+  details.step > summary:hover, details.step[open] > summary { background: var(--soft); }
+  details.step > summary::before {
+    content: '\\25b8'; flex: none; width: 10px; color: var(--dim); font-size: 10px;
+  }
+  details.step[open] > summary::before { content: '\\25be'; }
+  details.step > summary .glyph { flex: none; min-width: 48px; }
+  .tool { flex: none; min-width: 48px; font: 600 12px var(--mono); color: var(--swapped); }
+  .args, .gist { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Room for a mark's outline, which the cut at the edge would take off. */
+  .args { flex: 0 1 auto; padding: 1px 2px; font: 12px var(--mono); color: var(--ink); }
+  .gist { flex: 1 1 0; color: var(--dim); }
+  .call > summary .gist { flex: 1 0 25%; text-align: right; font: 11.5px var(--mono); }
+  details.step[open] > summary .args { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .call[open] > summary .gist { visibility: hidden; }
+  /* What was held back is the point of its line, so it is said in full. */
+  .held > summary { flex-wrap: wrap; }
+  .held > summary .badge.held { display: none; }
+  .held > summary .gist, .call.held > summary .gist {
+    flex: 1 0 100%; padding-left: 18px; text-align: left; white-space: normal;
+    color: var(--alert); visibility: visible;
+  }
   .body {
-    max-height: 320px; overflow: auto; margin: 4px 0 0; padding: 4px 10px;
-    border-left: 1px solid var(--edge);
+    max-height: 420px; overflow: auto; margin: 4px 0 10px 18px; padding: 10px 12px;
+    border-radius: 6px; background: var(--bg); font: 12px/1.5 var(--mono);
   }
   /* Chrome is not text anyone copies, and a drag across the page should not
      paint it. What is left selectable is what is worth copying: the
      conversation and the raw request, the figures, the kinds masked, and the
      alerts naming what was found. */
   header, #verdict, #notify, #session_title, #session_note, #side h2, #side h3,
-  #side dt, .pick, .turn_head, summary, .glyph, .badge, .key, .count, .flag {
+  #side dt, .pick, .turn_head, summary, .glyph, .tool, .bullet, .badge, .key, .count,
+  .flag {
     user-select: none;
     -webkit-user-select: none;
   }
@@ -362,6 +383,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   }
   @media (max-width: 960px) {
     .find { flex-wrap: wrap; }
+    #viewer:not(.raw) { padding: 0 14px 14px; }
   }
   @media (max-width: 700px) {
     #bar { flex-wrap: wrap; gap: 8px 14px; padding: 8px 14px; }
@@ -427,12 +449,14 @@ export const DASHBOARD_HTML = `<!doctype html>
   </div>
   <div id="find" class="find">
     <input id="detail_search" type="search"
-      placeholder="Search this conversation (Enter: next, Shift+Enter: previous)"
+      placeholder="Search this conversation"
+      title="Enter: next match, Shift+Enter: previous"
       aria-label="Search this conversation">
     <span id="detail_count" class="count"></span>
     <div id="legend"></div>
     <span id="view_note" class="count"
       title="The conversation as it left this machine, after masking"></span>
+    <button id="order" class="small"></button>
     <button id="view_chat" class="small view on" data-view="chat">Conversation</button>
     <button id="view_raw" class="small view" data-view="raw">Raw</button>
   </div>
@@ -505,6 +529,9 @@ let pinned = 0;
 // The subagent whose conversation is shown, or '' for the session's own.
 let agent = '';
 let view = 'chat';
+// Which way the conversation runs: newest on top, or as it was said, oldest
+// on top, which reads like a page. The reader's choice, kept between visits.
+let oldestFirst = localStorage.getItem('ithildin.order') === 'oldest';
 // Each session's shaping and cache figures, by the proxy's tally.
 let tallies = {};
 // The kind of mark the conversation is narrowed to, by its key in the legend.
@@ -801,17 +828,15 @@ function renderHead(known) {
     return;
   }
   byId('session_title').textContent = sessionLabel(known);
-  const said = [];
-  if (known.id !== OTHER) said.push(known.title ? known.name : '', known.id);
-  said.push('last request ' + clock(known.last));
-  const counts = [
+  const note = byId('session_note');
+  note.title = known.id === OTHER ? '' : 'Session ' + known.id;
+  note.replaceChildren([
+    known.title ? known.name : '',
+    'last request ' + clock(known.last),
     plural(known.masked, 'value') + ' masked',
     known.swapped + ' swapped back',
     known.held ? known.held + ' held back' : '',
-  ];
-  const note = byId('session_note');
-  note.replaceChildren(said.filter(Boolean).join(' \\u00b7 '), byClass('br', ''),
-    counts.filter(Boolean).join(' \\u00b7 '));
+  ].filter(Boolean).join(' \\u00b7 '));
   if (known.leaked > 0)
     note.append(' \\u00b7 ', byClass('span', 'leaks', plural(known.leaked, 'leak')));
   const tally = tallyLine(tallies[known.id]);
@@ -1442,8 +1467,10 @@ function standInsIn(text, wants) {
 }
 
 // The text in a node, with each stand-in of the card and each match of the
-// search marked, as plain text nodes. Returns how many search matches.
-function markInto(node, text, wants, needle) {
+// search marked, as plain text nodes. Returns how many search matches. Pieces
+// put stretches of the text in nodes of their own; what to mark is still found
+// in the whole text, so the layout never hides a value.
+function markInto(node, text, wants, needle, pieces = [{ node, from: 0, to: text.length }]) {
   const found = standInsIn(text, wants);
   let matches = 0;
   if (needle) {
@@ -1455,29 +1482,111 @@ function markInto(node, text, wants, needle) {
     }
   }
   found.sort((a, b) => a.at - b.at || b.end - a.end);
-  let from = 0;
-  let shown = 0;
+  const drawn = [];
+  let end = 0;
   for (const hit of found) {
-    if (hit.at < from) continue;
+    if (hit.at < end) continue;
     // Past the cap a mark is counted, not drawn: thousands of marks make the
     // page slow to lay out, and the reader wants the number, not each one.
-    if (shown++ >= MARKS_MAX) {
+    if (drawn.length >= MARKS_MAX) {
       unmarked[hit.type] = (unmarked[hit.type] || 0) + 1;
       if (hit.back) unmarked.back = (unmarked.back || 0) + 1;
       continue;
     }
-    node.append(text.slice(from, hit.at));
-    const mark = document.createElement('mark');
-    mark.textContent = text.slice(hit.at, hit.end);
-    mark.dataset.type = hit.type;
-    if (hit.title) mark.title = hit.title;
-    if (hit.back) mark.dataset.back = '';
-    if (hit.leak) mark.dataset.leak = String(hit.leak);
-    node.appendChild(mark);
-    from = hit.end;
+    drawn.push(hit);
+    end = hit.end;
   }
-  node.append(text.slice(from));
+  let next = 0;
+  for (const piece of pieces) {
+    let from = piece.from;
+    while (next < drawn.length && drawn[next].end <= from) next++;
+    for (let i = next; i < drawn.length && drawn[i].at < piece.to; i++) {
+      const hit = drawn[i];
+      const at = Math.max(hit.at, from);
+      piece.node.append(text.slice(from, at));
+      from = Math.min(hit.end, piece.to);
+      const mark = document.createElement('mark');
+      mark.textContent = text.slice(at, from);
+      mark.dataset.type = hit.type;
+      if (hit.title) mark.title = hit.title;
+      if (hit.back) mark.dataset.back = '';
+      if (hit.leak) mark.dataset.leak = String(hit.leak);
+      piece.node.appendChild(mark);
+    }
+    piece.node.append(text.slice(from, piece.to));
+  }
   return matches;
+}
+
+// A reply's markdown as blocks: headings, lists, quotes, fenced code, tables
+// left as typed, and in a line only bold and code. Each piece is a stretch of
+// the text and the node it goes in; anything not understood stays as written.
+const PROSE_MAX = 100000;
+function prosePieces(root, text) {
+  const pieces = [];
+  const block = (tag, className) => root.appendChild(byClass(tag, className));
+  const inline = (node, from, to) => {
+    let last = from;
+    for (const hit of text.slice(from, to).matchAll(/\`([^\`\\n]+)\`|\\*\\*([^*\\n]+)\\*\\*/g)) {
+      const at = from + hit.index;
+      const edge = hit[1] === undefined ? 2 : 1;
+      if (at > last)
+        pieces.push({ node: node.appendChild(byClass('span', '')), from: last, to: at });
+      const inner = node.appendChild(byClass(edge === 2 ? 'b' : 'code', ''));
+      pieces.push({ node: inner, from: at + edge, to: at + hit[0].length - edge });
+      last = at + hit[0].length;
+    }
+    if (to > last) pieces.push({ node: node.appendChild(byClass('span', '')), from: last, to });
+  };
+  // Lines of one kind in a row, a paragraph's or a table's, are one block.
+  let run;
+  const close = () => {
+    if (!run) return;
+    if (run.tag === 'pre') pieces.push({ node: block('pre', ''), from: run.from, to: run.to });
+    else inline(block(run.tag, ''), run.from, run.to);
+    run = undefined;
+  };
+  let fence;
+  let from = 0;
+  for (const line of text.split('\\n')) {
+    const to = from + line.length;
+    const mark = /^\\s*(\`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (mark && line.trim() === mark[1] && mark[1].startsWith(fence)) {
+        close();
+        fence = undefined;
+      } else if (run) run.to = to;
+      else run = { tag: 'pre', from, to };
+    } else if (mark) {
+      close();
+      fence = mark[1];
+      // What follows the fence is a language, or anything at all: shown.
+      const info = line.indexOf(fence) + fence.length;
+      if (line.slice(info).trim())
+        pieces.push({ node: block('div', 'glyph'), from: from + info, to });
+    } else {
+      const head = /^#{1,6}\\s+/.exec(line);
+      const item = /^(\\s*)([-*+]|\\d+[.)])\\s+/.exec(line);
+      const quote = /^>\\s?/.exec(line);
+      const tag = /^\\s*\\|/.test(line) ? 'pre' : 'p';
+      if (head || item || quote || !line.trim()) close();
+      if (head) inline(block('h4', ''), from + head[0].length, to);
+      else if (quote) inline(block('blockquote', ''), from + quote[0].length, to);
+      else if (item) {
+        const row = block('div', 'item');
+        row.style.marginLeft = Math.min(item[1].length, 12) * 8 + 'px';
+        row.append(byClass('span', 'bullet', /\\d/.test(item[2]) ? item[2] : '\\u2022'));
+        inline(row.appendChild(byClass('div', '')), from + item[0].length, to);
+      } else if (line.trim()) {
+        if (run && run.tag !== tag) close();
+        if (run) run.to = to;
+        else run = { tag, from, to };
+      }
+    }
+    from = to + 1;
+  }
+  close();
+  return pieces;
 }
 
 // Harness text in a user turn (reminders, command output): folded, not shown
@@ -1569,15 +1678,18 @@ function wrapped(tag, text) {
 function said(className, glyph, text, wants, needle) {
   const box = byClass('div', 'step ' + className);
   const words = byClass('div', 'said');
-  const matches = markInto(words, text, wants, needle);
+  const prose = className === 'reply' && text.length <= PROSE_MAX;
+  if (prose) words.classList.add('prose');
+  const matches = markInto(words, text, wants, needle,
+    prose ? prosePieces(words, text) : undefined);
   box.append(byClass('span', 'glyph', glyph), words);
   return { node: box, matches };
 }
 
-// The conversation newest first, turns and the messages in them alike, like
-// a feed: each message labelled with who said it (you, agent, tool), a call's
-// result folded under it after "\\u23bf", and the system prompt, the tools
-// and harness text folded. Only the newest turn is open; a closed turn's head
+// The conversation, newest first or as it was said, turns and the messages in
+// them alike: what you and the agent said set as text, and a line for each
+// call, its result folded in it, and for the system prompt, the tools and
+// harness text. Only the newest turn is open; a closed turn's head
 // says what was asked and how many calls it took, so the closed ones still
 // read. The model's own words get
 // the marks that say which stand-ins came back to it real; a leak is flagged
@@ -1616,7 +1728,8 @@ function conversation(items, marks, needle, leaks) {
   const start = (title, asked) => {
     turn = document.createElement('details');
     turn.className = 'turn';
-    const head = byClass('summary', 'turn_head', title);
+    const head = byClass('summary', 'turn_head');
+    head.appendChild(byClass('span', 'turn_name', title));
     if (asked) head.appendChild(byClass('span', 'turn_gist', oneLine(asked, 120)));
     const meta = byClass('span', 'turn_meta');
     head.append(meta, byClass('span', 'chev turn_chev'));
@@ -1678,9 +1791,9 @@ function conversation(items, marks, needle, leaks) {
       const tag = WRAPPED.exec(item.text);
       if (tag) put(item, fold('meta', wrapped(tag[1], item.text), item.text, plain, needle,
         speaker(tag[1])));
-      else put(item, said('prompt', 'you', item.text, plain, needle));
+      else put(item, said('prompt', 'You', item.text, plain, needle));
     } else if (item.kind === 'assistant') {
-      put(item, said('reply', 'agent', item.text, model, needle));
+      put(item, said('reply', 'Agent', item.text, model, needle));
     } else if (item.kind === 'thinking') {
       // Its first line in the head, a reasoning summary's title most often:
       // a bare "Thinking" between every call said nothing.
@@ -1692,24 +1805,23 @@ function conversation(items, marks, needle, leaks) {
       const result = item.id ? results.get(item.id) : undefined;
       if (result) paired.add(result);
       const gist = brief(item);
-      const box = byClass('div', 'step call');
-      const head = byClass('div', 'head');
       const args = byClass('span', 'args');
-      matches += markInto(args, '(' + gist.text + ')', model, needle);
-      head.append(byClass('span', 'glyph', 'tool'), byClass('b', '', item.name || 'tool'), args);
+      matches += markInto(args, gist.text, model, needle);
       const output = result ? result.text : '';
-      const lines = output.split('\\n');
-      const first = output ? oneLine(lines[0], 90) : '(no output)';
-      const more = lines.length > 1 ? '  \\u2026 +' + (lines.length - 1) + ' lines' : '';
+      const lines = output.trimEnd().split('\\n');
+      const first = output ? oneLine(lines[0], 90) : 'no output';
       const body = (gist.more ? item.text + '\\n\\n' : '') + output;
-      const shown = fold('out', '\\u23bf  ' + first + more, body, plain, needle);
-      matches += shown.matches;
-      box.append(head, shown.node);
-      put(item, { node: box, matches: 0, fold: shown.fold }, result ? [result.at] : []);
+      const shown = fold('call', lines.length > 1 ? lines.length + ' lines' : first, body, plain,
+        needle);
+      // A refusal says what it was, not how long.
+      if (shown.node.classList.contains('held'))
+        shown.node.querySelector('.gist').textContent = oneLine(output, 300);
+      shown.node.firstChild.prepend(byClass('span', 'tool', item.name || 'tool'), args);
+      put(item, shown, result ? [result.at] : []);
       calls[calls.length - 1]++;
     } else if (item.kind === 'tool_result') {
       if (paired.has(item)) continue;
-      put(item, fold('out', '\\u23bf  ' + oneLine(item.text, 90), item.text, plain, needle));
+      put(item, fold('out', oneLine(item.text, 90), item.text, plain, needle, 'result'));
     } else if (item.kind === 'media') {
       put(item, said('media', '', item.text, plain, needle));
     } else {
@@ -1717,7 +1829,8 @@ function conversation(items, marks, needle, leaks) {
     }
   }
   nodes.forEach((node, index) => {
-    for (const group of groups[index].reverse()) node.append(...group);
+    if (!oldestFirst) groups[index].reverse();
+    for (const group of groups[index]) node.append(...group);
     const latest = index === nodes.length - 1;
     const said = [];
     if (calls[index] > 0) said.push(plural(calls[index], 'tool call'));
@@ -1729,8 +1842,7 @@ function conversation(items, marks, needle, leaks) {
     node.open = latest || node.querySelector('mark[data-type=found]') !== null;
     remember(node, 'turn ' + (index + 1));
   });
-  // Newest first, turns and what is in them, so what just happened is on top.
-  return { nodes: nodes.reverse(), matches };
+  return { nodes: oldestFirst ? nodes : nodes.reverse(), matches };
 }
 
 // The left column's width, which the reader sets by dragging the handle or
@@ -1966,7 +2078,9 @@ function showText(place) {
   // scrolled down to read stays on what they were reading: what arrives
   // lands above them, and the scroll moves by as much.
   const atTop = viewer.scrollTop <= 24;
-  const below = viewer.scrollHeight - viewer.scrollTop;
+  const above = viewer.scrollTop;
+  const below = viewer.scrollHeight - above;
+  const atEnd = below - viewer.clientHeight <= 24;
   viewer.classList.toggle('raw', raw);
   viewer.replaceChildren();
   unmarked = {};
@@ -1989,6 +2103,9 @@ function showText(place) {
   if (first && place === 'find') {
     first.classList.add('at');
     first.scrollIntoView({ block: 'center' });
+  } else if (oldestFirst && !raw) {
+    // The newest is at the end here, and what arrives lands below the reader.
+    viewer.scrollTop = place === 'top' || atEnd ? viewer.scrollHeight : above;
   } else if (place === 'top' || atTop) {
     viewer.scrollTop = 0;
   } else {
@@ -2001,6 +2118,17 @@ for (const button of document.querySelectorAll('.view'))
     view = button.dataset.view;
     showText('top');
   });
+function renderOrder() {
+  byId('order').textContent = oldestFirst ? 'Oldest first' : 'Newest first';
+  byId('order').title = oldestFirst ? 'Put the newest on top' : 'Read it in the order it was said';
+}
+renderOrder();
+byId('order').addEventListener('click', () => {
+  oldestFirst = !oldestFirst;
+  localStorage.setItem('ithildin.order', oldestFirst ? 'oldest' : 'newest');
+  renderOrder();
+  showText('top');
+});
 // Enter goes to the next match and Shift+Enter to the one before, round.
 function stepFound(by) {
   const viewer = byId('viewer');

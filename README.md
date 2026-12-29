@@ -313,7 +313,7 @@ The bar on top answers first: `No leaks` with how many values are watched,
 `N leaks found` in red with the time of the latest, or `Nothing watched` when
 the watch list is off. Hover it for where the leak was and what is watched.
 
-The left column lists the sessions, in the order the proxy first saw them.
+The left column lists the sessions, the newest first.
 A session goes by the title its agent gave it, read from the agent's own
 naming request (Claude Code and opencode make one; Pi does not), or by your
 `/rename` in Claude Code, and otherwise by its agent and number (`claude 1`,
@@ -338,10 +338,12 @@ often a conversation's cached prefix broke. A break is put down to the agent
 and the latest names where it happened. The page remembers what you fold.
 
 Pick a session to read its conversation as the provider saw it: its latest
-turn as it went upstream, after masking, updated as new turns arrive. It reads
-like an agent's terminal, newest turn first: `›` your prompts, `⏺` the model
-and its tool calls, `⎿` each call's result, with the system prompt, the
-tools and harness text folded. **Raw** shows the JSON.
+turn as it went upstream, after masking, updated as new turns arrive. What you
+and the agent said is set as text, the agent's markdown laid out, and each tool
+call is one line that opens to its input and result; the system prompt, the
+tools and harness text fold the same way. **Newest first** switches to
+**Oldest first**, the order it was said, and the page remembers which.
+**Raw** shows the JSON.
 
 | Mark | Meaning |
 |------|---------|
@@ -353,7 +355,8 @@ tools and harness text folded. **Raw** shows the JSON.
 A leak is flagged on the message it was found in. Above the conversation, the
 session's counts (values masked, swapped back, held back, leaks) and its
 latest leaks, blocks and refusals. The key beside the search counts each kind
-of mark, and a click goes to the next.
+of mark: a click shows only the messages with that kind, and in **Raw** goes to
+the next one.
 
 The preview of a real value is its first two and last characters and its
 length (one character and the length for a short value). Events live in
