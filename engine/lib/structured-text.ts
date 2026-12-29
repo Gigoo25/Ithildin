@@ -1,6 +1,7 @@
 // Structured DOCUMENT text only. It never traverses provider numeric fields.
 import { assertScanBudget, type Category, type LocatedFinding } from "./rules.ts";
 import type { ScalarEnvelope } from "./redaction-spans.ts";
+import { kindsOf, pickValues, type Kind } from "./column-names.ts";
 const SECRET_LABELS = new Set([
   "password",
   "passwd",
@@ -159,10 +160,42 @@ function fieldFinding(
   };
 }
 
+type Named = { key: string; start: number; end: number; decoded: string; jsonKind: JsonKind };
+type JsonKind = ScalarEnvelope["jsonKind"];
+
+// One object's values under personal keys (column-names.ts), read together as a
+// table's header is.
+function namedFindings(text: string, fields: Named[]): LocatedFinding[] {
+  const kinds = kindsOf(fields.map((field) => field.key));
+  return fields.flatMap((field, i) => (kinds[i] ? namedFinding(text, field, kinds[i]) : []));
+}
+
+function namedFinding(text: string, field: Named, kind: Kind): LocatedFinding[] {
+  const { start, end, decoded, jsonKind } = field;
+  const plain = jsonKind === "json-string" && text.slice(start + 1, end - 1) === decoded;
+  return pickValues(kind, decoded).map(({ ruleId, value, at }) => {
+    // In place where the text holds the value as it is; else the whole scalar.
+    const from = plain ? start + 1 + at : start;
+    const to = plain ? from + value.length : end;
+    return {
+      ruleId,
+      description: "Value under a personal key",
+      category: "pii",
+      matchRedacted: "****",
+      secretValue: text.slice(from, to),
+      score: 1,
+      start: from,
+      end: to,
+      ...(plain ? {} : { jsonKind }),
+    };
+  });
+}
+
 // Walks parsed-valid JSON text once, recording every scalar's envelope and a
 // finding for each value under a sensitive key.
 function walkJson(text: string, result: DocumentScan, check: () => void): void {
   const stack: Frame[] = [];
+  const objects = new Map<Frame, Named[]>();
   let i = 0;
   while (i < text.length) {
     check();
@@ -188,9 +221,22 @@ function walkJson(text: string, result: DocumentScan, check: () => void): void {
     if (frame) frame.key = null;
     if (!key || decoded.length === 0) continue;
     const finding = fieldFinding(key, text, start, end, jsonKind);
-    if (!finding) continue;
+    if (!finding) {
+      const fields = objects.get(frame!);
+      const field = { key, start, end, decoded, jsonKind };
+      if (fields) fields.push(field);
+      else objects.set(frame!, [field]);
+      continue;
+    }
     result.findings.push(finding);
     if (jsonKind === "json-number") result.numericTypeChanges++;
+  }
+  for (const fields of objects.values()) {
+    check();
+    for (const finding of namedFindings(text, fields)) {
+      result.findings.push(finding);
+      if ("jsonKind" in finding && finding.jsonKind === "json-number") result.numericTypeChanges++;
+    }
   }
 }
 

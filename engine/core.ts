@@ -56,6 +56,8 @@ import { redactCopies, redactEncoded } from "./lib/encoded.ts";
 import { recordActivity, reportActivity, type ActivityEvent } from "./lib/activity.ts";
 import { auditing, reportRedaction } from "./lib/redaction-audit.ts";
 import { assignmentEdits, inspectDocument } from "./lib/structured-text.ts";
+import { tableEdits } from "./lib/table-text.ts";
+import { labelEdits, listEdits } from "./lib/label-text.ts";
 import {
   applyAllowTags,
   dedupeFindings,
@@ -665,6 +667,15 @@ function tooLongToScan(value: string): { value: string; hits: number } {
   };
 }
 
+// A JSON number is replaced as one, so the document still parses.
+function asScalars(
+  findings: LocatedFinding[],
+  { scalars }: ReturnType<typeof inspectDocument>,
+): LocatedFinding[] {
+  const numbers = new Set(scalars.filter((s) => s.jsonKind === "json-number").map((s) => s.start));
+  return findings.map((f) => (numbers.has(f.start) ? { ...f, jsonKind: "json-number" } : f));
+}
+
 // Structured document and assignment findings; throws on a JSON value that
 // does not parse, which the caller treats as an incomplete inspection.
 function documentFindings(
@@ -675,7 +686,9 @@ function documentFindings(
   if (allowTags.has("all")) return [];
   const found = [
     ...document.findings,
-    ...(document.status === "json" ? [] : assignmentEdits(text)),
+    ...(document.status === "json"
+      ? asScalars(listEdits(text, assertScanBudget), document)
+      : [...assignmentEdits(text), ...tableEdits(text), ...labelEdits(text, assertScanBudget)]),
   ];
   return found.filter(
     (f) =>

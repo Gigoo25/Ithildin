@@ -94,6 +94,10 @@ fake survives a restart, and those fakes are never swapped back:
   Chinese, Korean, French, Italian, German and Spanish.
 - Numbered postal addresses in JP, CN and KR; street addresses with a postal
   code and town in FR, IT, DE and ES. International phone numbers may contain separators.
+- Values under a personal column name, form label or JSON key, whatever their shape:
+  a ZIP, a bare ten-digit phone, an account number, a name in lowercase. Tables may be
+  tab-separated, CSV, markdown, boxed or lined up with spaces, and names may be written
+  `customer_name`, `CustomerName`, `CUSTNAME` or `Cust. Name`.
 - IPv4 and IPv6 addresses, MACs, machine IDs, SSIDs.
 - Hostnames and usernames in home paths (Unix and `C:\Users\`), `user@host`
   and labelled fields.
