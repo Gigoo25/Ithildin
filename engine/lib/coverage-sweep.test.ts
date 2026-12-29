@@ -185,6 +185,12 @@ it("core helpers", () => {
       finding("Norberto Tasha", 0, 5),
     ]),
   ).toEqual([]);
+  // A long run of capitals learned as one name does not slow later texts.
+  const started = performance.now();
+  respelledFindings("12 34 56 78 ".repeat(2_000), [
+    finding("Zqxandra ".repeat(4_000).trim(), 0, 5),
+  ]);
+  expect(performance.now() - started).toBeLessThan(2_000);
   // Rare shell spellings: ANSI-C quoting and variable expansion.
   expect(redactText("run $'alpha\\nbeta' now").hits).toBeGreaterThanOrEqual(0);
   expect(redactText("run ${ZZZSWEEP_VAR_UNSET} now").hits).toBeGreaterThanOrEqual(0);

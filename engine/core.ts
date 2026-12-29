@@ -1737,6 +1737,11 @@ export function saveSwapped(): void {
 const NAME_RULE =
   /^pii-(?:gazetteer-name|labeled-name|titled-name|customer-name|personal-name|inventory-)/;
 
+// A longer run is a list of capitals the name rule took whole. Every later text
+// is searched for phrases up to the longest name, so one 4,000-word run made
+// 25 KB of numbers take half a minute.
+const NAME_WORDS_MAX = 16;
+
 type Respelling = { ruleId: string; plain: boolean; reversed: boolean };
 
 export function respelledFindings(text: string, raw: LocatedFinding[]): LocatedFinding[] {
@@ -1746,7 +1751,8 @@ export function respelledFindings(text: string, raw: LocatedFinding[]): LocatedF
   const values = new Map<string, Respelling>();
   const add = (value: string, ruleId: string) => {
     const words = value.split(/[\s_.-]+/).filter(Boolean);
-    if (words.length < 2 || !words.every((word) => /^\p{L}{2,}$/u.test(word))) return;
+    if (words.length < 2 || words.length > NAME_WORDS_MAX) return;
+    if (!words.every((word) => /^\p{L}{2,}$/u.test(word))) return;
     const plain = words.every((word) => FIRST_NAMES.has(word.toLowerCase()));
     const key = words.join(" ").toLowerCase();
     if (!values.has(key)) values.set(key, { ruleId, plain, reversed: false });
