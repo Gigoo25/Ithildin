@@ -2,7 +2,7 @@
 // of `label: value` lines. A ZIP, a bare ten-digit phone or a street without a
 // suffix has no shape a rule can trust, but the name it stands under says what
 // it is (column-names.ts).
-import { kindsOf, pickValues, type Kind } from "./column-names.ts";
+import { isColumnName, kindsOf, pickValues, type Kind } from "./column-names.ts";
 import { assertScanBudget, type LocatedFinding } from "./rules.ts";
 
 export type Cell = { start: number; end: number };
@@ -61,12 +61,14 @@ function readChunks(text: string, from: number): Row {
 // `="…"` a sheet writes to keep a long number as text.
 function inner(text: string, { start, end }: Cell): Cell {
   const raw = text.slice(start, end);
-  const open = /^\s*(?:="|["'`]|\*\*)?\s*/.exec(raw)![0].length;
+  const open = /^\s*(?:"?=""?|["'`]|\*\*)?\s*/.exec(raw)![0].length;
   const close = /(?:["'`\s]|\*\*)*$/.exec(raw.slice(open))![0].length;
   return { start: start + open, end: end - close };
 }
 
 const HEADER_NAME = /^(?=[^]*[\p{L}\d])[\p{L}\d[*(][\p{L}\p{M}\p{N} _./#()[\]'&?:*+,°º-]{0,63}$/u;
+// "account found, safe to use", "email and equipment.": said, not a name.
+const SENTENCE = /, .*\b(?:to|the|an?|no|not|must|does|is|use|when|but|has)\b|\b(?:and|or) .*\.$/;
 const balanced = (name: string) => name.split("(").length === name.split(")").length;
 
 // A header is short names, nearly all distinct, at least one of them personal.
@@ -82,6 +84,7 @@ function headerKinds(text: string, row: Row): Kinds | undefined {
   if (!filled.every((name) => HEADER_NAME.test(name) && balanced(name))) return undefined;
   // A list in a sentence: "The customer name, city, and zip are kept."
   if (filled.some((name) => /^(?:and|or|the|a|an|but|then) /i.test(name))) return undefined;
+  if (filled.some((name) => SENTENCE.test(name))) return undefined;
   const kinds = kindsOf(names);
   return kinds.some(Boolean) ? kinds : undefined;
 }
@@ -113,6 +116,13 @@ function fits(delimiter: string, header: Row, row: Row, kinds: Kinds): boolean {
   return !/[,;]/.test(delimiter) || header.cells.length > 2 || kinds.every(Boolean);
 }
 
+// Another line of a list of columns, not a row that happens to name one.
+function namesColumns(text: string, row: Row): boolean {
+  const cells = row.cells.map((cell) => inner(text, cell)).filter(({ start, end }) => end > start);
+  const names = cells.filter(({ start, end }) => isColumnName(text.slice(start, end)));
+  return names.length * 2 >= cells.length && names.length > 0;
+}
+
 // The rows under a header at `from`, or undefined when there is none.
 function readTable(
   text: string,
@@ -134,6 +144,7 @@ function readTable(
     const row = readRow(text, next, delimiter);
     if (!isRule(text.slice(next, row.next - 1))) {
       if (!fits(delimiter, header, row, kinds)) break;
+      if (namesColumns(text, row)) break;
       rows++;
       row.cells.forEach((cell, i) => findings.push(...cellFindings(text, cell, kinds[i])));
     }

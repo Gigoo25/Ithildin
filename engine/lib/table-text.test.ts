@@ -170,6 +170,10 @@ describe("formats met outside a sheet", () => {
       "columns and rows",
       `{"columns":["customer_name","phone","zip"],"rows":[["${n}","${p}",${z}]]}`,
     ],
+    [
+      "a column profile",
+      `cust_name  9120 [('${n}', 31), ('', 4)]\nhome_phone 88 [('${p}', 9)]\nzip 7 [('${z}', 2)]`,
+    ],
   ])("%s", (_, text) => {
     const sent = redactText(text).text;
     expect([n, p, z].filter((value) => sent.includes(value))).toEqual([]);
@@ -187,6 +191,29 @@ describe("leaves alone", () => {
     ["a header alone", "customer_name\tcity\tzip"],
     ["a type", "customer_name: string;\ncity: City;\nzip: Zip;"],
     ["an object in code", "customer_name: row.name,\ncity: row.city,\nzip: getZip(row)"],
+    [
+      "columns listed in code",
+      '  "customer_name", "home_phone",\n  "service_city", "customer_email",',
+    ],
+    ["columns mapped in code", 'x = {"cust_city": "service_city", "cust_name": "customer_name"}'],
+    ["how many had each", "{'zip': 2313, 'address': 2251, 'name': 2151, 'new: house key': 781}"],
+    ["totals by column", "  hse_key       2623\n  account       2356\n  hse_key       2372"],
+    [
+      "totals in a table",
+      "| Orders with an account | 2,356 |\n| Orders with a house key | 2,372 |",
+    ],
+    ["constants", "ADDRESS_FUZZY = 0.25        # share of words\nNAME_FUZZY = 0.5   # same"],
+    ["ordinals", '"STREET": "ST", "FIRST": "1ST", "SECOND": "2ND"'],
+    [
+      "a list",
+      "1. Keep it for addresses, email and equipment.\n2. Look up numbers too, then stop.",
+    ],
+    [
+      "columns told in words",
+      "    FOUND      account found, safe to use\n    MAYBE      likely, a person must decide",
+    ],
+    ["a glossary", "address   where the customer lives\nphone     how to reach them"],
+    ["shapes", "home_phone 88 [('9999999999', 9)]\naddr1 7 [('9999 XXXXXX XX', 2)]"],
     ["a server's settings", "address: localhost:8080\nip: 127.0.0.1\nname: web"],
     ["a process list", "NAME      STATUS    IP\nweb       Running   none"],
     ["a call", "save(customer_name, city, zip)\nload(first, second, third)"],
@@ -195,6 +222,19 @@ describe("leaves alone", () => {
     ["a schema", "customer_name|city|zip\ntext|varchar|integer"],
     ["an unclosed quote", 'customer_name,city,zip\n"open, still'],
   ])("%s", (_, text) => expect([...tableEdits(text), ...labelEdits(text, () => {})]).toEqual([]));
+
+  test("but not what only looks like it", () => {
+    const hidden = (text: string) => tableEdits(text).map((f) => f.secretValue);
+    // A cell that names a column does not end the table.
+    const source = "customer_name\tzip\tmatched_on\nquodor z\t44870\thome_phone\nzet q\t44871\tx";
+    expect(hidden(source)).toEqual(["quodor z", "44870", "zet q", "44871"]);
+    expect(hidden("1. Full name\t2. City, State ZIP\t3. Phone\nquodor z\tx\t4195553817")).toContain(
+      "4195553817",
+    );
+    const long = "What is the best phone number to reach you\tName\n4195553817\tquodor z";
+    expect(hidden(long)).toContain("quodor z");
+    expect(hidden("customer_name\taddress\nquodor z\told mill road")).toContain("old mill road");
+  });
 
   test("a large table and large prose are quick", () => {
     const started = performance.now();

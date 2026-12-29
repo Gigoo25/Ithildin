@@ -1,7 +1,7 @@
 // Values named inside a line instead of by a header above them: `name="x"`,
 // `'phone': '…'`, `<zip>…</zip>`, a list of columns followed by lists of
 // values, `Name: x, Phone: y`, and a label on the line above its value.
-import { kindsOf } from "./column-names.ts";
+import { areCounts, kindsOf } from "./column-names.ts";
 import type { LocatedFinding } from "./rules.ts";
 import { cellFindings, CODE, type Cell } from "./table-text.ts";
 
@@ -13,6 +13,8 @@ const LIST_MAX_CHARS = 16_384;
 function groupFindings(text: string, group: Named[], least: number): LocatedFinding[] {
   const kinds = kindsOf(group.map(({ label }) => label));
   if (kinds.filter(Boolean).length < least) return [];
+  const values = group.map(({ start, end }) => text.slice(start, end));
+  if (areCounts(kinds, values)) return [];
   // `NAME: "NAME"` in an enum, `roleName: "roleName"`.
   const plain = (part: string) => part.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
   return group.flatMap((cell, i) =>
@@ -160,7 +162,7 @@ function stackedEdits(text: string): LocatedFinding[] {
     if (
       line.kind &&
       line.label.length <= 40 &&
-      !/[:,.;]$/.test(line.label) &&
+      !/[:,.;]$|\d{3}/.test(line.label) &&
       value &&
       !value.kind
     ) {
@@ -174,6 +176,27 @@ function stackedEdits(text: string): LocatedFinding[] {
   return [...out, ...groupFindings(text, group, 2)];
 }
 
+// `home_phone  9120 [('4195550142', 31), …]`: a column, and its commonest values.
+const PROFILE = new RegExp(
+  String.raw`^[ \t]*["'\x60]?(?<label>\p{L}[\w .-]{0,47}?)["'\x60]?[ \t]*[:=]?[ \t]*` +
+    String.raw`(?:[\d,]{1,12}[ \t]+)?(?:Counter\()?` +
+    String.raw`\[(?=\([^()\n]{0,512}, ?\d+\))(?<pairs>[^\n]{1,16384})`,
+  "dgmu",
+);
+const PAIR = /\((?<value>"[^"\n]{0,512}"|'[^'\n]{0,512}'|\d+), ?\d+\)/dg;
+
+function profileEdits(text: string): LocatedFinding[] {
+  return [...text.matchAll(PROFILE)].flatMap((match) => {
+    const kind = kindsOf([match.groups!.label!, "phone"])[0];
+    if (!kind) return [];
+    const from = match.indices!.groups!.pairs![0];
+    return [...match.groups!.pairs!.matchAll(PAIR)].flatMap((pair) => {
+      const [start, end] = pair.indices!.groups!.value!;
+      return cellFindings(text, { start: from + start, end: from + end }, kind);
+    });
+  });
+}
+
 export function labelEdits(text: string, check: () => void): LocatedFinding[] {
   check();
   const found = [
@@ -182,6 +205,7 @@ export function labelEdits(text: string, check: () => void): LocatedFinding[] {
     ...grouped(text, namedBy(text, INLINE), 2),
   ];
   check();
+  found.push(...profileEdits(text));
   if (text.includes("</")) found.push(...grouped(text, namedBy(text, ELEMENT), 1));
   return [...found, ...htmlEdits(text, check), ...stackedEdits(text), ...listEdits(text, check)];
 }

@@ -194,7 +194,7 @@ const PATTERNS: Record<Kind, { ruleId: string; pick: RegExp }> = (() => {
     // Words apart, so `localhost:8080` and `0x836a824` are not streets.
     address: {
       ruleId: "pii-column-address",
-      pick: /^(?!0x)(?=[^]*\p{L})(?=\S+\s+\S)[^[\]{}<>*="|`]{3,160}$/gu,
+      pick: /^(?!0x|0?\.\d)(?=[^]*\p{L})(?=\S+\s+\S)[^[\]{}<>*="|`]{3,160}$/gu,
     },
     unit: { ruleId: "pii-column-address", pick: /^(?=[^]*[\d\s])[\p{L}\d#. -]{3,24}$/gu },
     email: { ruleId: "pii-column-email", pick: /[^\s@,;<>"'|]+@[^\s@,;<>"'|]+/g },
@@ -214,7 +214,8 @@ const PATTERNS: Record<Kind, { ruleId: string; pick: RegExp }> = (() => {
       ruleId: "pii-column-account",
       pick: /(?<![\w-])[A-Z]{0,4}-?\d(?:[ -]?\d){5,}(?![\w-])/gi,
     },
-    key: { ruleId: "pii-column-account", pick: /^[^]{3,}$/g },
+    // Long enough not to be how many house keys there are.
+    key: { ruleId: "pii-column-account", pick: /^(?!\d{1,5}$)(?=[^]*\d)[\w -]{4,40}$/g },
     birth: { ruleId: "pii-column-birth", pick: /^(?=[^]*\d)[^]{6,24}$/g },
     national: { ruleId: "pii-column-ssn", pick: /^(?=[^]*\d)[\w -]{6,20}$/g },
     geo: { ruleId: "pii-column-geo", pick: /-?\d{1,3}\.\d{3,}/g },
@@ -226,9 +227,27 @@ const NOBODY = new RegExp(
   String.raw`^(?:n\/?a|none|null|nil|unknown|yes|no|true|false|same|other|pending|not entered|` +
     String.raw`sales agent|agent|system|admin|user|customer|string|str|text|varchar|char|integer|` +
     String.raw`int|bool|boolean|value|string_value|username|anonymous|` +
-    String.raw`number|date|required|optional|-+)(?:\(\d+\))?$`,
+    String.raw`number|date|required|optional|\d+(?:st|nd|rd|th)|-+)(?:\(\d+\))?$`,
   "i",
 );
+
+// A column's own name standing where a value would: a list of columns in code.
+export const isColumnName = (value: string) =>
+  /^[a-z]+(?:_[a-z\d]+)+$/.test(value) && kindsOf([value, "phone"])[0] !== undefined;
+
+// `{'zip': 2313, 'name': 2151}` says how many had each. No name is a number.
+export function areCounts(kinds: Array<Kind | undefined>, values: string[]): boolean {
+  return (
+    kinds.some((kind) => kind === "person" || kind === "email") &&
+    values.every((value) => /^\d{1,6}$/.test(value))
+  );
+}
+
+// "where the customer lives", "address (spelled differently)": what a column
+// holds, told in words. A street can be in small letters too: "old mill road".
+const TOLD = /^(?=[^]*(?:\(|\b(?:the|where|that|which|but|is|not|has|differs)\b))[^\d\p{Lu}]+$/u;
+// `9999 XXXXXX XX`: the shape of a value, which someone printed to hide it.
+const SHAPE = /^(?=[^]*[9X]{3})[9X\W_]{5,}$/;
 
 export interface Picked {
   ruleId: string;
@@ -238,7 +257,8 @@ export interface Picked {
 
 // What to mask in a value standing under a name of this kind.
 export function pickValues(kind: Kind, value: string): Picked[] {
-  if (NOBODY.test(value)) return [];
+  if (NOBODY.test(value) || SHAPE.test(value) || isColumnName(value)) return [];
+  if (kind === "address" && TOLD.test(value)) return [];
   const { ruleId, pick } = PATTERNS[kind];
   return [...value.matchAll(pick)].map((match) => ({ ruleId, value: match[0], at: match.index }));
 }

@@ -1,7 +1,7 @@
 // Structured DOCUMENT text only. It never traverses provider numeric fields.
 import { assertScanBudget, type Category, type LocatedFinding } from "./rules.ts";
 import type { ScalarEnvelope } from "./redaction-spans.ts";
-import { kindsOf, pickValues, type Kind } from "./column-names.ts";
+import { areCounts, kindsOf, pickValues, type Kind } from "./column-names.ts";
 const SECRET_LABELS = new Set([
   "password",
   "passwd",
@@ -167,6 +167,13 @@ type JsonKind = ScalarEnvelope["jsonKind"];
 // table's header is.
 function namedFindings(text: string, fields: Named[]): LocatedFinding[] {
   const kinds = kindsOf(fields.map((field) => field.key));
+  if (
+    areCounts(
+      kinds,
+      fields.map((field) => field.decoded),
+    )
+  )
+    return [];
   return fields.flatMap((field, i) => (kinds[i] ? namedFinding(text, field, kinds[i]) : []));
 }
 
