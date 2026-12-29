@@ -63,6 +63,28 @@ function ensureIndices(re: RegExp): RegExp {
   return new RegExp(re.source, flags);
 }
 
+// Street wording as mailing lists and databases print it, all in capitals.
+const CAPITALS_STREET =
+  String.raw`(?:[A-Z0-9][A-Z0-9.'-]{0,23} ){1,4}` +
+  String.raw`(?:STREET|ST|AVENUE|AVE|ROAD|RD|BOULEVARD|BLVD|LANE|LN|DRIVE|DR|COURT|CT|` +
+  String.raw`CIRCLE|CIR|PARKWAY|PKWY|TERRACE|TER|PLACE|PL|PLAZA|PLZ|WAY|TRAIL|TRL|` +
+  String.raw`HIGHWAY|HWY|ALLEY|ALY|TURNPIKE|TPKE|FREEWAY|FWY|EXPRESSWAY|EXPY|` +
+  String.raw`CROSSING|XING|HEIGHTS|HTS|LANDING|LNDG|SQUARE|SQ)\b(?![-_])`;
+const CAPITALS_UNIT =
+  String.raw`(?:(?:APT|APARTMENT|SUITE|STE|UNIT|BLDG|FLOOR|FL|LOT|TRLR)` +
+  String.raw`\b\.? ?#?|#) ?`;
+
+// "3 FILES IN PLACE" and "404 NO WAY" are sentences in capitals.
+function capitalsStreet(value: string): boolean {
+  const words = value.split(" ");
+  return (
+    words.some((word) => /^(?:[A-Z][A-Z.'-]{2,}|\d+(?:ST|ND|RD|TH))$/.test(word)) &&
+    !/(?:^| )(?:THE|AN|OF|IN|ON|PER|TO|FOR|NO|NOT|IS|ARE|AND|OR|BY|FROM|WITH|THIS|ONE)(?= )/.test(
+      value,
+    )
+  );
+}
+
 interface Rule {
   id: string;
   description: string;
@@ -1794,6 +1816,33 @@ const LOCAL_RULES: Rule[] = [
     validate: (value: string) =>
       (value === value.toLowerCase() || value === value.toUpperCase()) &&
       !/ (?:the|a|an|of|in|on|per|to|for) /i.test(value),
+    category: "pii",
+  },
+  {
+    // No leading zero: `005B LEFT SQUARE BRACKET` is a Unicode name.
+    id: "pii-street-address-capitals",
+    description: "US street address in capitals, with its unit",
+    regex: new RegExp(
+      String.raw`(?<![\w.-])[1-9]\d{0,4}[A-Z]? ${CAPITALS_STREET}` +
+        String.raw`(?:,? ${CAPITALS_UNIT}[A-Z0-9-]{1,6}\b){0,2}`,
+      "g",
+    ),
+    validate: capitalsStreet,
+    category: "pii",
+  },
+  {
+    // No house number, so only beside a unit, in the same or the next column,
+    // or behind a label. A number masked as `#` counts as a unit's.
+    id: "pii-street-capitals-unnumbered",
+    description: "US street name in capitals beside a unit or an address label",
+    regex: new RegExp(
+      String.raw`(?<![\w.-])${CAPITALS_STREET}` +
+        String.raw`(?=[ ,|'"]{1,6}${CAPITALS_UNIT}(?:#|\d|[A-Z]\d|[A-Z]\b))|` +
+        String.raw`(?<=\b(?:[Ss]treet|STREET|[Aa]ddress|ADDRESS|[Aa]ddr|ADDR)["']?[:=] ?["']?)` +
+        CAPITALS_STREET,
+      "g",
+    ),
+    validate: capitalsStreet,
     category: "pii",
   },
   {

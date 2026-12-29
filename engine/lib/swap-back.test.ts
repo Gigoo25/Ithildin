@@ -562,3 +562,33 @@ describe("details typed in an unusual case", () => {
     "ab 12 34 56 c",
   ])("leaves %s alone", (text) => expect(redactText(text).text).toBe(text));
 });
+
+describe("street addresses in capitals", () => {
+  test.each([
+    ["('12 QUODOR ST APT 4B', '') -> 4B", "QUODOR"],
+    ["('12 QUODOR ST', 'APT 4 B') -> 4B", "QUODOR"],
+    ["418 ZETQUOTEL PKWY, STE 200", "ZETQUOTEL"],
+    ["ship 7 N QUODOR RIDGE RD today", "QUODOR"],
+    ["address: 418 ZETQUOTEL PKWY", "ZETQUOTEL"],
+    ["'ZETQUOTEL PKWY | APT #'", "ZETQUOTEL"],
+    ["QUODOR CIR | APT #L", "QUODOR"],
+    ["QUODOR DR | BLDG # UNIT #", "QUODOR"],
+    ["street: ZETQUOTEL RD", "ZETQUOTEL"],
+    ['{"address": "ZETQUOTEL RD"}', "ZETQUOTEL"],
+  ])("masks and restores %s", (text, value) => {
+    const sent = redactText(text).text;
+    expect(sent).not.toContain(value);
+    expect(planSwapBack("reply", sent, aliases(), false).input).toBe(text);
+  });
+  test.each([
+    "404 NO WAY",
+    "005B LEFT SQUARE BRACKET",
+    "3 FILES IN PLACE",
+    "LAST PL",
+    "ZETQUOTEL RD",
+    "TEST PLACE UNIT TESTS",
+    "SELECT 10 FROM ORDERS",
+    "APT # | LOT 7",
+    "address: REQUIRED",
+  ])("leaves %s alone", (text) => expect(redactText(text).text).toBe(text));
+});
