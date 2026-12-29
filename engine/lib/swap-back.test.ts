@@ -575,6 +575,12 @@ describe("street addresses in capitals", () => {
     ["QUODOR DR | BLDG # UNIT #", "QUODOR"],
     ["street: ZETQUOTEL RD", "ZETQUOTEL"],
     ['{"address": "ZETQUOTEL RD"}', "ZETQUOTEL"],
+    ["ZETQUOTEL RD", "ZETQUOTEL"],
+    ["SHIP TO QUODOR RD TODAY", "QUODOR"],
+    ["('QUODOR DR', 3)", "QUODOR"],
+    ["7\tQUODOR LN\t4", "QUODOR"],
+    ["'QUODOR JR | DR APT #'", "QUODOR"],
+    ["('QUODOR JR', 'DR APT 4')", "QUODOR"],
   ])("masks and restores %s", (text, value) => {
     const sent = redactText(text).text;
     expect(sent).not.toContain(value);
@@ -585,7 +591,10 @@ describe("street addresses in capitals", () => {
     "005B LEFT SQUARE BRACKET",
     "3 FILES IN PLACE",
     "LAST PL",
-    "ZETQUOTEL RD",
+    "ON THE ROAD",
+    "ASK DR SMITHSON",
+    "EXP FLOOR LN SQRT",
+    "SELECT NAME, ST FROM T",
     "TEST PLACE UNIT TESTS",
     "SELECT 10 FROM ORDERS",
     "APT # | LOT 7",

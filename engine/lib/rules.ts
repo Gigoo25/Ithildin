@@ -64,12 +64,17 @@ function ensureIndices(re: RegExp): RegExp {
 }
 
 // Street wording as mailing lists and databases print it, all in capitals.
-const CAPITALS_STREET =
-  String.raw`(?:[A-Z0-9][A-Z0-9.'-]{0,23} ){1,4}` +
+const CAPITALS_SUFFIX =
   String.raw`(?:STREET|ST|AVENUE|AVE|ROAD|RD|BOULEVARD|BLVD|LANE|LN|DRIVE|DR|COURT|CT|` +
   String.raw`CIRCLE|CIR|PARKWAY|PKWY|TERRACE|TER|PLACE|PL|PLAZA|PLZ|WAY|TRAIL|TRL|` +
   String.raw`HIGHWAY|HWY|ALLEY|ALY|TURNPIKE|TPKE|FREEWAY|FWY|EXPRESSWAY|EXPY|` +
   String.raw`CROSSING|XING|HEIGHTS|HTS|LANDING|LNDG|SQUARE|SQ)\b(?![-_])`;
+const CAPITALS_STREET = String.raw`(?:[A-Z0-9][A-Z0-9.'-]{0,23} ){1,4}${CAPITALS_SUFFIX}`;
+const CAPITALS_FILLER =
+  "THE|A|AN|OF|IN|ON|AT|PER|TO|FOR|NO|NOT|IS|ARE|AND|OR|BY|FROM|WITH|THIS|ONE";
+// Starts after a filler word, so "SHIP TO QUODOR RD" keeps its street.
+const CAPITALS_LONE_WORDS =
+  String.raw`(?:(?!(?:${CAPITALS_FILLER}) )` + String.raw`[A-Z0-9][A-Z0-9.'-]{0,23} ){1,4}`;
 const CAPITALS_UNIT =
   String.raw`(?:(?:APT|APARTMENT|SUITE|STE|UNIT|BLDG|FLOOR|FL|LOT|TRLR)` +
   String.raw`\b\.? ?#?|#) ?`;
@@ -79,9 +84,7 @@ function capitalsStreet(value: string): boolean {
   const words = value.split(" ");
   return (
     words.some((word) => /^(?:[A-Z][A-Z.'-]{2,}|\d+(?:ST|ND|RD|TH))$/.test(word)) &&
-    !/(?:^| )(?:THE|AN|OF|IN|ON|PER|TO|FOR|NO|NOT|IS|ARE|AND|OR|BY|FROM|WITH|THIS|ONE)(?= )/.test(
-      value,
-    )
+    !/(?:^| )(?:THE|AN|OF|IN|ON|PER|TO|FOR|NO|NOT|IS|ARE|AND|OR|BY|FROM|WITH|THIS|ONE) /.test(value)
   );
 }
 
@@ -1840,6 +1843,37 @@ const LOCAL_RULES: Rule[] = [
         String.raw`(?=[ ,|'"]{1,6}${CAPITALS_UNIT}(?:#|\d|[A-Z]\d|[A-Z]\b))|` +
         String.raw`(?<=\b(?:[Ss]treet|STREET|[Aa]ddress|ADDRESS|[Aa]ddr|ADDR)["']?[:=] ?["']?)` +
         CAPITALS_STREET,
+      "g",
+    ),
+    validate: capitalsStreet,
+    category: "pii",
+  },
+  {
+    // Alone, only a suffix that means little else. LN, DR, CT and ST are also a
+    // logarithm, a doctor, a scan and a saint, so those need a cell or a line
+    // to themselves; PL, WAY and SQUARE stay out ("LAST PL", "NO WAY").
+    id: "pii-street-capitals-alone",
+    description: "US street name in capitals on its own",
+    regex: new RegExp(
+      String.raw`(?<![\w.-])${CAPITALS_LONE_WORDS}(?:STREET|AVENUE|AVE|ROAD|RD|BOULEVARD|BLVD|` +
+        String.raw`LANE|PARKWAY|PKWY|TERRACE|HIGHWAY|HWY|TURNPIKE|TPKE|FREEWAY|FWY|EXPRESSWAY|` +
+        String.raw`EXPY|CIR)\b(?![-_])|` +
+        String.raw`(?<=^[ \t]*|["'|,\t] ?)${CAPITALS_LONE_WORDS}(?:LN|DR|CT|ST)` +
+        String.raw`(?=[ \t]*(?:\r?$|["'|,\t]))`,
+      "gm",
+    ),
+    validate: capitalsStreet,
+    category: "pii",
+  },
+  {
+    // The name in one column, its suffix and unit in the next.
+    id: "pii-street-capitals-split",
+    description: "US street name in capitals split from its suffix by a column",
+    regex: new RegExp(
+      String.raw`(?<![\w.-])[A-Z0-9](?:[A-Z0-9.'-]{0,22}[A-Z0-9.])?` +
+        String.raw`(?: [A-Z0-9](?:[A-Z0-9.'-]{0,22}[A-Z0-9.])?){0,3}` +
+        String.raw`(?=["']? ?[|,\t] ?["']?${CAPITALS_SUFFIX} ${CAPITALS_UNIT}` +
+        String.raw`(?:#|\d|[A-Z]\d|[A-Z]\b))`,
       "g",
     ),
     validate: capitalsStreet,
