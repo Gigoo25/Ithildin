@@ -356,6 +356,8 @@ export const DASHBOARD_HTML = `<!doctype html>
   .call > summary .gist { flex: 1 0 25%; text-align: right; font: 11.5px var(--mono); }
   details.step[open] > summary .args { white-space: pre-wrap; overflow-wrap: anywhere; }
   .call[open] > summary .gist { visibility: hidden; }
+  .writing { margin: 10px 0; color: var(--dim); font-size: 12px; }
+  .writing::after { content: '\\2026'; }
   /* What was held back is the point of its line, so it is said in full. */
   .held > summary { flex-wrap: wrap; }
   .held > summary .badge.held { display: none; }
@@ -466,6 +468,8 @@ export const DASHBOARD_HTML = `<!doctype html>
 <script>
 'use strict';
 const POLL_MS = 1000;
+// A reply being written is read this often, and only its own box drawn again.
+const REPLY_MS = 250;
 // A tab out of sight polls this many times slower: it still has leaks to
 // notify of and its icon to turn, but nothing to draw each second.
 const HIDDEN_POLLS = 5;
@@ -503,8 +507,11 @@ const texts = new Map();
 let shownBody = { id: 0 };
 // What each of those requests masked, from the proxy, by the same id.
 const values = new Map();
-// The thinking of each one's reply so far, and whether the reply is over.
+// Each one's reply so far, and whether it is over.
 const replies = new Map();
+// The box in the conversation the shown request's reply is written in, with
+// what it takes to draw it again; none in the raw view.
+let liveBox;
 // The thinking of earlier turns in each, from the replies the proxy kept.
 const earlier = new Map();
 // What the reader opened or closed, turns and folds alike, where it differs
@@ -1267,7 +1274,7 @@ async function poll() {
       data.entries.some((entry) => (entry.session || OTHER) === chosen))
       await showSession();
     redraw = false;
-    await readThinking();
+    await readReply();
     if (!firstPoll) notifyLeaks(data.entries);
     firstPoll = false;
   } catch (error) {
@@ -1276,19 +1283,30 @@ async function poll() {
   }
 }
 
-// The shown request's reply thinking, read again each poll until the reply is
-// over, and laid out again when it grew.
-async function readThinking() {
+// The shown request's reply, read again until it is over. While it is written
+// only its own box is drawn again: the conversation above it has not changed,
+// and can be megabytes.
+let reading = false;
+async function readReply() {
   const id = shownId;
-  if (id && !earlier.has(id)) await readEarlier(id);
   const known = replies.get(id);
-  if (!id || (known && known.done)) return;
-  const response = await fetch('${REQUEST_PATH}?thinking&id=' + id, { cache: 'no-store' });
-  if (!response.ok) return;
-  const reply = await response.json();
-  replies.set(id, reply);
-  const grew = reply.text !== (known ? known.text : '');
-  if (id === shownId && reply.text && (grew || reply.done)) showText('keep');
+  if (!id || reading) return;
+  reading = true;
+  try {
+    if (!earlier.has(id)) await readEarlier(id);
+    if (known && known.done) return;
+    const response = await fetch('${REQUEST_PATH}?reply&id=' + id, { cache: 'no-store' });
+    // No longer kept: there is no more to come.
+    const reply = response.ok ? await response.json() : { ...known, parts: known?.parts || [],
+      done: true };
+    const same = known && JSON.stringify(known) === JSON.stringify(reply);
+    replies.set(id, reply);
+    if (id !== shownId || same) return;
+    if (reply.done || !liveBox) showText('keep');
+    else drawLive(reply);
+  } finally {
+    reading = false;
+  }
 }
 
 // Earlier turns' thinking, read once: those replies are over by the time the
@@ -1315,15 +1333,74 @@ function withEarlier(items, found) {
   return out;
 }
 
-// The reply's thinking after the request's own conversation, as the turn the
-// agent is on. The request holds only earlier turns' thinking, and only what
-// the agent sent back.
+// The reply after the request's own conversation, as the turn the agent is on:
+// the request itself holds only what came before.
 function withReply(items, reply) {
-  if (!reply || !reply.text || items.length === 0) return items;
+  if (!reply || items.length === 0 || (reply.done && reply.parts.length === 0)) return items;
   // The tools offered carry no place; every other item does.
   const at = Math.max(-1, ...items.map((item) => item.at ?? -1)) + 1;
-  return [...items,
-    { who: 'assistant', kind: 'thinking', text: reply.text, at, live: !reply.done }];
+  return [...items, { who: 'assistant', kind: 'live', at, reply }];
+}
+
+// What the model has written so far, each part as the conversation shows it,
+// the one being written open. Newest first or last, as the rest is.
+function replySteps({ parts, done }, at, wants, needle) {
+  let matches = 0;
+  const nodes = parts.map((part, nth) => {
+    const writing = !done && nth === parts.length - 1;
+    let shown;
+    if (part.kind === 'text') shown = said('reply', 'Agent', part.text, wants, needle);
+    else if (part.kind === 'thinking') {
+      shown = fold('meta', writing ? 'Thinking \\u00b7 live' : thinkingHead(part.text), part.text,
+        wants, needle, 'agent');
+      if (writing) shown.node.open = true;
+    } else {
+      const gist = brief(part);
+      const args = byClass('span', 'args');
+      shown = fold('call', writing ? 'being written' : 'sent to the agent', part.text, wants,
+        needle);
+      matches += markInto(args, gist.text, wants, needle);
+      shown.node.firstChild.prepend(byClass('span', 'tool', part.name || 'tool'), args);
+    }
+    matches += shown.matches;
+    if (shown.fold) remember(shown.fold, at + ':' + nth);
+    return shown.node;
+  });
+  if (!done)
+    nodes.push(byClass('div', 'writing', parts.length ? 'Writing' : 'Waiting for the model'));
+  return { nodes: oldestFirst ? nodes : nodes.reverse(), matches };
+}
+
+// Its first line, a reasoning summary's title most often: a bare "Thinking"
+// between every call said nothing.
+function thinkingHead(text) {
+  const gist = oneLine(text.replace(/\\*\\*/g, '').split('\\n')[0], 100);
+  return gist && !/^\\(hidden/.test(gist) ? 'Thinking \\u00b7 ' + gist : 'Thinking';
+}
+
+// The reply drawn again in its box. A selection in it is left alone until the
+// reader lets go, and the scroll stays on what they were reading.
+function drawLive(reply) {
+  const viewer = byId('viewer');
+  const { box, at, wants, needle } = liveBox;
+  const selected = window.getSelection?.();
+  if (selected && !selected.isCollapsed && box.contains(selected.anchorNode)) return;
+  const top = viewer.scrollTop;
+  const height = viewer.scrollHeight;
+  const atEnd = height - top - viewer.clientHeight <= 24;
+  const passed = top > 24 &&
+    box.getBoundingClientRect().bottom <= viewer.getBoundingClientRect().top;
+  // A long part scrolls in itself: at its end it follows, else it stays.
+  const ends = new Map();
+  for (const body of box.querySelectorAll('.body[data-key]'))
+    ends.set(body.dataset.key, body.scrollHeight - body.scrollTop - body.clientHeight <= 24);
+  box.replaceChildren(...replySteps(reply, at, wants, needle).nodes);
+  for (const body of box.querySelectorAll('.body[data-key]')) {
+    const key = body.dataset.key;
+    body.scrollTop = ends.get(key) === false ? scrolls.get(key) || 0 : body.scrollHeight;
+  }
+  if (oldestFirst) viewer.scrollTop = atEnd ? viewer.scrollHeight : top;
+  else viewer.scrollTop = passed ? top + viewer.scrollHeight - height : top;
 }
 
 // The request's conversation in order, as plain items to lay out: who said
@@ -1795,12 +1872,13 @@ function conversation(items, marks, needle, leaks) {
     } else if (item.kind === 'assistant') {
       put(item, said('reply', 'Agent', item.text, model, needle));
     } else if (item.kind === 'thinking') {
-      // Its first line in the head, a reasoning summary's title most often:
-      // a bare "Thinking" between every call said nothing.
-      const gist = oneLine(item.text.replace(/\\*\\*/g, '').split('\\n')[0], 100);
-      const head = item.live ? 'Thinking \\u00b7 live'
-        : gist && !/^\\(hidden/.test(gist) ? 'Thinking \\u00b7 ' + gist : 'Thinking';
-      put(item, fold('meta', head, item.text, plain, needle, 'agent'));
+      put(item, fold('meta', thinkingHead(item.text), item.text, plain, needle, 'agent'));
+    } else if (item.kind === 'live') {
+      const box = byClass('div', 'live');
+      const steps = replySteps(item.reply, item.at, model, needle);
+      box.append(...steps.nodes);
+      liveBox = { box, at: item.at, wants: model, needle };
+      put(item, { node: box, matches: steps.matches });
     } else if (item.kind === 'tool_call') {
       const result = item.id ? results.get(item.id) : undefined;
       if (result) paired.add(result);
@@ -2083,6 +2161,7 @@ function showText(place) {
   const atEnd = below - viewer.clientHeight <= 24;
   viewer.classList.toggle('raw', raw);
   viewer.replaceChildren();
+  liveBox = undefined;
   unmarked = {};
   let matches = 0;
   if (raw) {
@@ -2193,6 +2272,7 @@ async function tick() {
 }
 tick();
 setInterval(tick, POLL_MS);
+setInterval(() => document.hidden || polling || readReply().catch(() => {}), REPLY_MS);
 setInterval(() => lastStats && renderStats(lastStats, lastWatch), 60000);
 </script>
 </body>

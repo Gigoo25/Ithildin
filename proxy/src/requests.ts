@@ -8,6 +8,8 @@ import { createHash } from "node:crypto";
 import { setting } from "../engine/lib/names.ts";
 import type { Agent } from "./agents.ts";
 import { type Context, shortSession } from "./events.ts";
+import type { ReplyPart } from "./reply-parts.ts";
+import { THINKING_BREAK } from "./thinking.ts";
 
 export const KEEP_DEFAULT = 20;
 export const KEEP_MAX = 200;
@@ -20,9 +22,10 @@ export const SESSIONS_MAX = 20;
 // bytes). KEEP_MAX bodies at BODY_BYTES_MAX would be gigabytes; past this the
 // oldest go first, whatever the count allows.
 export const KEPT_CHARS_MAX = 128 * 1024 * 1024;
-// Longest reply thinking kept for one request, in characters. A reply thinks
-// far less than this; it bounds one that runs on.
-export const THINKING_CHARS_MAX = 1024 * 1024;
+// Longest reply kept for one request, in characters, and the most parts. A
+// reply is far shorter; this bounds one that runs on.
+export const REPLY_PARTS_MAX = 1000;
+export const REPLY_CHARS_MAX = 1024 * 1024;
 
 export interface SentSummary {
   id: number;
@@ -55,12 +58,18 @@ export interface MaskedValue {
 // on what a request made of nothing else can hold.
 export const MASKED_PER_REQUEST_MAX = 100_000;
 
-// The thinking of a request's reply as it arrives, and whether the reply is
-// over: the page reads it again until it is.
-export interface ReplyThinking {
-  text: string;
+// A request's reply as it arrives, in the order it was written, and whether it
+// is over: the page reads it again until it is.
+export interface Reply {
+  parts: ReplyPart[];
   done: boolean;
 }
+
+const thinkingIn = ({ parts }: Reply) =>
+  parts
+    .filter((part) => part.kind === "thinking")
+    .map((part) => part.text)
+    .join(THINKING_BREAK);
 
 // An earlier turn's thinking, from the reply the proxy kept for the request
 // that turn answered: `at` is the turn's place in the later request's list.
@@ -80,7 +89,8 @@ interface Ends {
 interface Sent extends SentSummary {
   text: string;
   masked: MaskedValue[];
-  reply: ReplyThinking;
+  reply: Reply;
+  replyChars: number;
   // Worked out when first asked, null when the body has no conversation.
   ends?: Ends | null;
 }
@@ -286,7 +296,8 @@ export class SentRequests {
       cut,
       text,
       masked: masked.slice(0, MASKED_PER_REQUEST_MAX),
-      reply: { text: "", done: false },
+      reply: { parts: [], done: false },
+      replyChars: 0,
     });
     if (this.kept.length > this.keep) this.drop();
     while (this.chars > this.charsMax && this.kept.length > 1) this.drop();
@@ -294,25 +305,41 @@ export class SentRequests {
   }
 
   // More of a request's reply thinking. A break between two blocks is kept
-  // only once there is thinking before it. Past THINKING_CHARS_MAX the rest
-  // is dropped.
+  // only once there is thinking before it.
   think(id: number, more: string): void {
-    const reply = this.find(id)?.reply;
-    if (!reply || reply.done || more === "" || (reply.text === "" && more.trim() === "")) return;
-    const room = THINKING_CHARS_MAX - reply.text.length;
-    const kept = more.length > room ? more.slice(0, Math.max(room, 0)) : more;
-    reply.text += kept;
-    this.chars += kept.length;
+    const last = this.find(id)?.reply.parts.at(-1);
+    if (last?.kind !== "thinking" && more.trim() === "") return;
+    this.say(id, { kind: "thinking", text: more });
+  }
+
+  // More of a request's reply: added to the block or call it belongs to, or
+  // the start of a new one. Past REPLY_CHARS_MAX the rest is dropped.
+  say(id: number, more: ReplyPart): void {
+    const sent = this.find(id);
+    if (!sent || sent.reply.done) return;
+    const { parts } = sent.reply;
+    const text = more.text.slice(0, Math.max(0, REPLY_CHARS_MAX - sent.replyChars));
+    const part =
+      more.key === undefined
+        ? parts.at(-1)
+        : parts.findLast((each) => each.kind === more.kind && each.key === more.key);
+    // A call without a key came whole, so the next one is another call.
+    const goesOn = part?.kind === more.kind && !(more.kind === "tool" && more.key === undefined);
+    if (part && goesOn) part.text += text;
+    else if (parts.length < REPLY_PARTS_MAX) parts.push({ ...more, text });
+    else return;
+    sent.replyChars += text.length;
+    this.chars += text.length;
   }
 
   // The reply is over, however it ended.
-  ended(id: number): void {
-    const reply = this.find(id)?.reply;
+  ended(id: number | undefined): void {
+    const reply = id === undefined ? undefined : this.find(id)?.reply;
     if (reply) reply.done = true;
   }
 
-  // A request's reply thinking so far.
-  thinking(id: number): ReplyThinking | undefined {
+  // A request's reply so far.
+  reply(id: number): Reply | undefined {
     return this.find(id)?.reply;
   }
 
@@ -327,10 +354,12 @@ export class SentRequests {
     if (!list) return [];
     const found = new Map<number, string>();
     for (const before of this.kept) {
-      if (before.id >= id || before.session !== sent.session || before.reply.text === "") continue;
+      if (before.id >= id || before.session !== sent.session) continue;
+      const thinking = thinkingIn(before.reply);
+      if (thinking === "") continue;
       const ends = this.endsOf(before);
       if (!ends || ends.count >= list.length) continue;
-      if (entryDigest(list[ends.count - 1]) === ends.last) found.set(ends.count, before.reply.text);
+      if (entryDigest(list[ends.count - 1]) === ends.last) found.set(ends.count, thinking);
     }
     return [...found].map(([at, text]) => ({ at, text })).sort((a, b) => a.at - b.at);
   }
@@ -364,13 +393,16 @@ export class SentRequests {
     }
     const at = this.kept.findIndex((sent) => !latest.has(sent));
     const [gone] = this.kept.splice(at < 0 ? 0 : at, 1);
-    this.chars -= gone!.text.length + gone!.reply.text.length;
+    this.chars -= gone!.text.length + gone!.replyChars;
   }
 
   // Newest first, without the text.
   list(): { enabled: boolean; keep: number; requests: SentSummary[] } {
     const requests = this.kept
-      .map(({ text: _text, masked: _masked, reply: _reply, ...summary }) => summary)
+      .map(
+        ({ text: _text, masked: _masked, reply: _reply, replyChars: _chars, ...summary }) =>
+          summary,
+      )
       .reverse();
     return { enabled: this.enabled, keep: this.keep, requests };
   }

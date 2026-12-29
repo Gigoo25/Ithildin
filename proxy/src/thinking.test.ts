@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { SentRequests, THINKING_CHARS_MAX } from "./requests.ts";
+import { REPLY_CHARS_MAX, REPLY_PARTS_MAX, SentRequests, type Reply } from "./requests.ts";
 import { createHandler, DEFAULT_ROUTES } from "./server.ts";
 import { THINKING_BREAK, thinkingOfBody, thinkingOfEvent } from "./thinking.ts";
 
@@ -75,36 +75,61 @@ describe("the thinking in a reply", () => {
   });
 });
 
-describe("a request's reply thinking, kept", () => {
+describe("a request's reply, kept", () => {
   const context = { route: "anthropic", endpoint: "/v1/messages", session: undefined };
 
   it("grows until the reply ends, without a break in front, and not in the list", () => {
     const kept = new SentRequests();
     const id = kept.record(context, "{}")!;
-    expect(kept.thinking(id)).toEqual({ text: "", done: false });
+    expect(kept.reply(id)).toEqual({ parts: [], done: false });
     for (const more of [THINKING_BREAK, "first", "", THINKING_BREAK, "second"])
       kept.think(id, more);
-    expect(kept.thinking(id)).toEqual({ text: `first${THINKING_BREAK}second`, done: false });
+    const parts = [{ kind: "thinking" as const, text: `first${THINKING_BREAK}second` }];
+    expect(kept.reply(id)).toEqual({ parts, done: false });
     kept.ended(id);
     kept.think(id, "late");
-    expect(kept.thinking(id)).toEqual({ text: `first${THINKING_BREAK}second`, done: true });
+    expect(kept.reply(id)).toEqual({ parts, done: true });
     expect(Object.keys(kept.list().requests[0]!)).not.toContain("reply");
     // A request no longer kept, or never: nothing to add to, nothing to read.
     kept.think(99, "x");
     kept.ended(99);
-    expect(kept.thinking(99)).toBeUndefined();
+    kept.ended(undefined);
+    expect(kept.reply(99)).toBeUndefined();
+  });
+
+  it("keeps text, thinking and calls in the order written, side by side calls apart", () => {
+    const kept = new SentRequests();
+    const id = kept.record(context, "{}")!;
+    kept.think(id, "plan");
+    kept.say(id, { kind: "text", text: "On " });
+    kept.say(id, { kind: "text", text: "it." });
+    kept.say(id, { kind: "tool", name: "Bash", text: "", key: "c0" });
+    kept.say(id, { kind: "tool", name: "Read", text: "{", key: "c1" });
+    kept.say(id, { kind: "tool", text: "ls", key: "c0" });
+    kept.say(id, { kind: "tool", name: "Whole", text: "1" });
+    kept.say(id, { kind: "tool", name: "Whole", text: "2" });
+    expect(kept.reply(id)!.parts.map(({ kind, name, text }) => [kind, name ?? "", text])).toEqual([
+      ["thinking", "", "plan"],
+      ["text", "", "On it."],
+      ["tool", "Bash", "ls"],
+      ["tool", "Read", "{"],
+      ["tool", "Whole", "1"],
+      ["tool", "Whole", "2"],
+    ]);
   });
 
   it("is capped, and counts against the budget of kept text", () => {
-    const kept = new SentRequests(10, Date.now, THINKING_CHARS_MAX + 10);
+    const kept = new SentRequests(10, Date.now, REPLY_CHARS_MAX + 10);
     const first = kept.record(context, "{}")!;
-    kept.think(first, "x".repeat(THINKING_CHARS_MAX - 1));
+    kept.think(first, "x".repeat(REPLY_CHARS_MAX - 1));
     kept.think(first, "yy");
     kept.think(first, "z");
-    expect(kept.thinking(first)!.text).toBe("x".repeat(THINKING_CHARS_MAX - 1) + "y");
-    // The first request's thinking fills the budget, so the next pushes it out.
+    expect(kept.reply(first)!.parts[0]!.text).toBe("x".repeat(REPLY_CHARS_MAX - 1) + "y");
+    // The first request's reply fills the budget, so the next pushes it out.
     const second = kept.record(context, "x".repeat(20))!;
     expect(kept.list().requests.map((request) => request.id)).toEqual([second]);
+    for (let i = 0; i < REPLY_PARTS_MAX + 5; i++) kept.say(second, { kind: "tool", text: "" });
+    expect(kept.reply(second)!.parts.length).toBe(REPLY_PARTS_MAX);
   });
 
   it("is nothing when requests are not kept", () => {
@@ -161,7 +186,7 @@ describe("earlier turns' thinking, from the replies kept", () => {
   });
 });
 
-describe("the dashboard's reply thinking", () => {
+describe("the dashboard's live reply", () => {
   const ask = () =>
     new Request("http://127.0.0.1/anthropic/v1/messages", {
       method: "POST",
@@ -169,8 +194,8 @@ describe("the dashboard's reply thinking", () => {
       body: data({ model: "claude-x", messages: [{ role: "user", content: "hello" }] }),
     });
   const read = async (handler: ReturnType<typeof createHandler>, id: number) => {
-    const url = `http://127.0.0.1/dashboard/request?thinking&id=${id}`;
-    return (await (await handler(new Request(url))).json()) as { text: string; done: boolean };
+    const url = `http://127.0.0.1/dashboard/request?reply&id=${id}`;
+    return (await (await handler(new Request(url))).json()) as Reply;
   };
 
   it("follows a stream as it arrives, and is done when it ends", async () => {
@@ -202,10 +227,11 @@ describe("the dashboard's reply thinking", () => {
     );
     await reader.read();
     await reader.read();
-    expect(await read(handler, 1)).toEqual({ text: "Mulling", done: false });
+    const parts: Reply["parts"] = [{ kind: "thinking", text: "Mulling" }];
+    expect(await read(handler, 1)).toEqual({ parts, done: false });
     close();
     while (!(await reader.read()).done);
-    expect(await read(handler, 1)).toEqual({ text: "Mulling", done: true });
+    expect(await read(handler, 1)).toEqual({ parts, done: true });
   });
 
   it("reads a whole reply at once", async () => {
@@ -218,8 +244,11 @@ describe("the dashboard's reply thinking", () => {
     const handler = createHandler(DEFAULT_ROUTES, (async () =>
       Response.json(answer)) as unknown as typeof fetch);
     await (await handler(ask())).text();
-    expect(await read(handler, 1)).toEqual({ text: "Whole", done: true });
-    const gone = await handler(new Request("http://127.0.0.1/dashboard/request?thinking&id=9"));
+    expect(await read(handler, 1)).toEqual({
+      parts: [{ kind: "thinking", text: "Whole" }],
+      done: true,
+    });
+    const gone = await handler(new Request("http://127.0.0.1/dashboard/request?reply&id=9"));
     expect(gone.status).toBe(404);
   });
 

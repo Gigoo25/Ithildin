@@ -658,7 +658,10 @@ describe("dashboard", () => {
         requests: [{ id: 7, session: "s1", main: true, time: 1, turn: 1 }],
       },
       "/dashboard/request?id=7": sent,
-      "/dashboard/request?thinking&id=7": { text: "Pondering the ask", done: false },
+      "/dashboard/request?reply&id=7": {
+        parts: [{ kind: "thinking", text: "Pondering the ask" }],
+        done: false,
+      },
     };
     const fetch = async (url: string) => {
       const answer = answers[url];
@@ -699,11 +702,33 @@ describe("dashboard", () => {
       ["Before the first prompt", "", ""],
     ]);
     expect(shown.map((turn) => turn.open)).toEqual([true, false, false]);
-    // The reply's thinking so far tops the turn it is the agent's answer to.
-    const thought = shown[0]!.children[1]!;
+    // The reply so far tops the turn it is the agent's answer to.
+    const box = shown[0]!.children[1]!;
+    expect(box.children.map((step) => step.className)).toEqual(["writing", "step meta"]);
+    const thought = box.children[1]!;
     expect(thought.children[0]!.children.map((part) => part.textContent)).toEqual([
       "agent",
       "Thinking \u00b7 live",
+    ]);
+    // More of it is drawn in its own box, the rest of the page left as it was.
+    box.getBoundingClientRect = () => ({ top: 0, bottom: 0 });
+    byId("viewer").getBoundingClientRect = () => ({ top: 0, bottom: 0 });
+    answers["/dashboard/request?reply&id=7"] = {
+      parts: [
+        { kind: "thinking", text: "Pondering the ask" },
+        { kind: "text", text: "Here it is" },
+        { kind: "tool", name: "Bash", text: '{"command":"ls' },
+      ],
+      done: false,
+    };
+    await intervals[1]!();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(byId("viewer").children[0]).toBe(shown[0]!);
+    expect(box.children.map((step) => step.className)).toEqual([
+      "writing",
+      "step call",
+      "step reply",
+      "step meta",
     ]);
     // Inside a turn too: the reply, above the call, above the prompt; the
     // harness's token count once, not after every step.
@@ -1006,28 +1031,26 @@ describe("dashboard", () => {
     ]);
   });
 
-  it("puts the reply's thinking after the conversation, live until the reply ends", () => {
+  it("puts the reply after the conversation, until it is over with nothing said", () => {
     const source = /function withReply[\s\S]*?\n\}/.exec(DASHBOARD_HTML)![0];
+    type Item = { kind: string; at?: number; who?: string; reply?: unknown };
     const withReply = new Function(`${source}; return withReply;`)() as (
-      items: Array<{ kind: string; at?: number }>,
-      reply?: { text: string; done: boolean },
-    ) => Array<{ kind: string; at?: number; who?: string; live?: boolean; text?: string }>;
+      items: Item[],
+      reply?: { parts: unknown[]; done: boolean },
+    ) => Item[];
     // The tools offered carry no place, so they do not decide the reply's.
     const items = [{ kind: "tools" }, { kind: "user", at: 0 }, { kind: "assistant", at: 3 }];
+    const waiting = { parts: [], done: false };
     expect(withReply(items, undefined)).toBe(items);
-    expect(withReply(items, { text: "", done: true })).toBe(items);
-    expect(withReply([], { text: "hm", done: false })).toEqual([]);
-    expect(withReply(items, { text: "hm", done: false }).at(-1)).toEqual({
+    expect(withReply(items, { parts: [], done: true })).toBe(items);
+    expect(withReply([], waiting)).toEqual([]);
+    expect(withReply(items, waiting).at(-1)).toEqual({
       who: "assistant",
-      kind: "thinking",
-      text: "hm",
+      kind: "live",
       at: 4,
-      live: true,
+      reply: waiting,
     });
-    expect(withReply([{ kind: "tools" }], { text: "hm", done: true }).at(-1)).toMatchObject({
-      at: 0,
-      live: false,
-    });
+    expect(withReply([{ kind: "tools" }], waiting).at(-1)).toMatchObject({ at: 0 });
   });
 
   it("lays out a request as a conversation in each format", () => {

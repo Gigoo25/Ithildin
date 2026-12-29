@@ -78,6 +78,7 @@ import { type Miss, pruneMisses, saveMiss } from "./misses.ts";
 import { errorReply, readCapped, readCappedBytes } from "./reply.ts";
 import { type SelfTest, selfTest } from "./selftest.ts";
 import { createRewriter, formatSse, parseSseBlock, swapResponseBody } from "./streams.ts";
+import { partsOfBody, partsOfEvent, type ReplyPart } from "./reply-parts.ts";
 import { thinkingOfBody, thinkingOfEvent } from "./thinking.ts";
 import { setOwnPort } from "./local-send.ts";
 import type { Label } from "./trust.ts";
@@ -433,14 +434,15 @@ function refuse(status: number, message: string): Response {
 }
 
 // What a reply tells the rest of the proxy as it passes: the fields the cache
-// diagnosis reads (diagnose.ts), and the thinking the dashboard shows until the
-// reply ends.
+// diagnosis reads (diagnose.ts), and the thinking, text and calls the dashboard
+// shows as they are written, until the reply ends.
 interface ReplyHooks {
   listen: (value: unknown) => void;
   think: (text: string) => void;
+  say: (part: ReplyPart) => void;
   ended: () => void;
 }
-const NO_HOOKS: ReplyHooks = { listen: () => {}, think: () => {}, ended: () => {} };
+const NO_HOOKS: ReplyHooks = { listen: () => {}, think: () => {}, say: () => {}, ended: () => {} };
 
 function rewriteSse(
   body: ReadableStream<Uint8Array>,
@@ -478,6 +480,7 @@ function rewriteSse(
       hooks.listen(parsedOr(event.data));
     const thought = thinkingOfEvent(format, event.data);
     if (thought) hooks.think(thought);
+    partsOfEvent(format, event.data).forEach(hooks.say);
     const outs = observeActivity(tap, () => rewriter.push(event));
     for (const out of outs) controller.enqueue(encoder.encode(formatSse(out)));
   };
@@ -873,7 +876,7 @@ async function forward(
   const context = requestContext(stores, name, sent.rest, session, { format, scanned });
   const id = recordScan({ book, events, kept }, context, scanned, shaped.on, shaped);
   const stopped = watchOutgoing(events, context, scanned, sent);
-  if (stopped) return stopped;
+  if (stopped) return (kept.ended(id), stopped);
   const broke = noteBreak(stores, context, format, scanned, shaped);
   const renamed = nameSession(names, session, scanned, context.agent !== undefined);
   const ask = session ? titleAsk(scanned.object) : undefined;
@@ -889,6 +892,7 @@ async function forward(
   if ("refused" in reached) {
     const trail = cacheTrail(format, context.sender, false, shaped.object ?? scanned.object);
     log(scannedLine(name, sent.rest, reached.refused.status, scanned, shaped) + trail);
+    kept.ended(id);
     return reached.refused;
   }
   const { upstream } = reached;
@@ -913,7 +917,7 @@ async function forward(
 }
 
 // The hooks for one request's reply: what it says for the cache diagnosis goes
-// in `heard`, and its thinking to the request the dashboard keeps. An agent
+// in `heard`, and what it says to the request the dashboard keeps. An agent
 // that hangs up ends the reply too, since the stream never finishes.
 function replyHooks(
   kept: SentRequests,
@@ -925,7 +929,12 @@ function replyHooks(
   if (id === undefined) return { ...NO_HOOKS, listen };
   const ended = () => kept.ended(id);
   signal.addEventListener("abort", ended, { once: true });
-  return { listen, think: (text) => kept.think(id, text), ended };
+  return {
+    listen,
+    think: (text) => kept.think(id, text),
+    say: (part) => kept.say(id, part),
+    ended,
+  };
 }
 
 // How long an upstream has to start its reply. A long non-streamed answer
@@ -1485,10 +1494,10 @@ function dashboard(
     return new Response(DASHBOARD_HTML, { headers: page });
   }
   if (own === "requests") return Response.json(kept.list(), { headers });
-  if (own === "request" && url.searchParams.has("thinking")) {
-    const thinking = kept.thinking(Number(url.searchParams.get("id")));
-    if (thinking === undefined) return errorReply(404, "no such request");
-    return Response.json(thinking, { headers });
+  if (own === "request" && url.searchParams.has("reply")) {
+    const reply = kept.reply(Number(url.searchParams.get("id")));
+    if (reply === undefined) return errorReply(404, "no such request");
+    return Response.json(reply, { headers });
   }
   if (own === "request" && url.searchParams.has("earlier")) {
     const earlier = kept.earlier(Number(url.searchParams.get("id")));
@@ -1724,10 +1733,9 @@ async function relayReply(
     return new Response(stream, init);
   }
   if (format && contentType.includes("json") && upstream.ok) {
-    const parsed = await swapJsonReply(upstream, format, tags, tap);
+    const parsed = await swapJsonReply(upstream, format, tags, tap, hooks);
     if (parsed instanceof Response) return parsed;
     hooks.listen(parsed.body);
-    hooks.think(thinkingOfBody(format, parsed.body));
     saveDecisive();
     log(`${line} swapped=${parsed.swapped}${counted(usageOf(format, parsed.body))}`);
     // Always re-serialized: a blocked call changes arguments without a swap.
@@ -1835,6 +1843,7 @@ async function swapJsonReply(
   format: Format,
   tags: Set<string>,
   tap: (event: ActivityEvent) => unknown,
+  hooks: ReplyHooks,
 ): Promise<{ body: Record<string, unknown>; swapped: number } | Response> {
   const text = await readCapped(upstream.body, REPLY_BYTES_MAX);
   if (text === undefined) return refuse(502, `upstream reply over ${REPLY_BYTES_MAX} bytes`);
@@ -1847,6 +1856,9 @@ async function swapJsonReply(
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     return refuse(502, "upstream reply is not a JSON object, refusing to pass it unchecked");
   const body = parsed as Record<string, unknown>;
+  // Before the swap, which puts the real values in place.
+  hooks.think(thinkingOfBody(format, body));
+  partsOfBody(format, body).forEach(hooks.say);
   try {
     return { body, swapped: observeActivity(tap, () => swapResponseBody(format, body, tags)) };
   } catch (error) {

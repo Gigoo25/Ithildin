@@ -367,7 +367,14 @@ describe("through the proxy", () => {
     const text = await response.text();
     expect(text).toContain(`to ${EMAIL}`);
     expect(JSON.stringify(seen[0])).not.toContain(EMAIL);
-    const thinking = await handler(new Request("http://127.0.0.1/dashboard/request?thinking&id=1"));
-    expect(await thinking.json()).toEqual({ text: "hm", done: true });
+    const thinking = await handler(new Request("http://127.0.0.1/dashboard/request?reply&id=1"));
+    expect(await thinking.json()).toEqual({
+      parts: [
+        { kind: "thinking", text: "hm" },
+        // As the provider wrote it: the page never holds the real value.
+        { kind: "text", text: `to ${standIn}` },
+      ],
+      done: true,
+    });
   });
 });

@@ -338,7 +338,8 @@ often a conversation's cached prefix broke. A break is put down to the agent
 and the latest names where it happened. The page remembers what you fold.
 
 Pick a session to read its conversation as the provider saw it: its latest
-turn as it went upstream, after masking, updated as new turns arrive. What you
+turn as it went upstream, after masking, updated as new turns arrive. The reply
+is shown while it is written: thinking, text and tool calls. What you
 and the agent said is set as text, the agent's markdown laid out, and each tool
 call is one line that opens to its input and result; the system prompt, the
 tools and harness text fold the same way. **Newest first** switches to
