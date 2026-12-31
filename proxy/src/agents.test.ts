@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { agentOf } from "./agents.ts";
+import { agentOf, BRIEF_CHARS, childAgent } from "./agents.ts";
 import { DASHBOARD_HTML } from "./dashboard.ts";
 import { SentRequests } from "./requests.ts";
 import { createHandler } from "./server.ts";
@@ -42,6 +42,26 @@ describe("a session's subagents", () => {
     expect(agentOf("chat", body(true, [user("Fix it")]))).toBeUndefined();
     expect(agentOf(undefined, body(true, []))).toBeUndefined();
     expect(agentOf("anthropic", "text")).toBeUndefined();
+  });
+
+  it("keep the whole brief and the model, without what the harness wraps it in", () => {
+    const brief = "List the files. Then say which of them are tests.";
+    const wrapped = {
+      role: "user",
+      content: [
+        { type: "text", text: "<system-reminder>\nignore\n</system-reminder>" },
+        { type: "text", text: brief },
+      ],
+    };
+    const agent = agentOf("anthropic", body(true, [wrapped]))!;
+    expect(agent.brief).toBe(brief);
+    expect(agent.model).toBe("claude-opus-5-5");
+    const fork = user("<fork-boilerplate>rules</fork-boilerplate>\n\nYour directive: Fix it");
+    expect(agentOf("anthropic", body(true, [user("Start"), fork]))!.brief).toBe("Fix it");
+    expect(childAgent("child", { input: brief }).brief).toBeUndefined();
+    expect(childAgent("child", { messages: [user("x".repeat(900))] }).brief).toHaveLength(
+      BRIEF_CHARS,
+    );
   });
 
   it("leave the session its title, and are named in the request list", async () => {

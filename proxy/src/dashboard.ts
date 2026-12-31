@@ -259,7 +259,9 @@ export const DASHBOARD_HTML = `<!doctype html>
     from { box-shadow: 0 0 0 5px var(--alert_bg); }
     to { box-shadow: 0 0 0 0 transparent; }
   }
-  .flag.at, .step.at, mark[data-type=leak].at { animation: pulse_alert 1.4s ease-out; }
+  .flag.at, .step.at, .sub.at > summary, mark[data-type=leak].at {
+    animation: pulse_alert 1.4s ease-out;
+  }
   .empty { color: var(--dim); padding: 24px 0; text-align: center; }
   .empty b { display: block; color: var(--silver); font-size: 15px; }
 
@@ -268,8 +270,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   .agent {
     flex: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .agent:disabled { opacity: .4; cursor: default; }
-  .agent.on, .view.on { color: var(--silver); border-color: var(--silver); }
+  .view.on { color: var(--silver); border-color: var(--silver); }
   .view:disabled { opacity: .4; cursor: default; }
   #viewer {
     flex: 1; min-height: 0; overflow: auto; margin: 0 18px 14px; padding: 10px 12px;
@@ -297,7 +298,7 @@ export const DASHBOARD_HTML = `<!doctype html>
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   /* An open turn shows its prompt in full; the head repeating it was noise. */
-  .turn[open] .turn_gist { visibility: hidden; }
+  .turn[open] > .turn_head .turn_gist { visibility: hidden; }
   .turn_meta { flex: none; margin-left: auto; }
   .turn_chev { font-size: 11px; }
   .turn:not([open]) .turn_chev::before { content: '\\25b8'; }
@@ -314,6 +315,23 @@ export const DASHBOARD_HTML = `<!doctype html>
   }
   .step.prompt .glyph { color: var(--silver); }
   .step.media .said { color: var(--dim); font-style: italic; }
+
+  /* A sub agent's conversation, inside the one that started it. */
+  .sub {
+    margin: 6px 0 10px 18px; border-left: 3px solid var(--swapped); border-radius: 0 6px 6px 0;
+    background: var(--soft); scroll-margin-top: 40px;
+  }
+  .sub > summary {
+    display: flex; align-items: baseline; gap: 10px; padding: 5px 10px; font-size: 12.5px;
+  }
+  .sub_tag { flex: none; color: var(--swapped); font: 600 11px var(--mono); }
+  .sub_name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub_model, .sub_time { flex: none; color: var(--dim); font-size: 11.5px; }
+  .sub_time { margin-left: auto; }
+  .sub_body { padding: 0 10px; }
+  /* The outer turn's head is the one that stays in view. */
+  .sub .turn_head { position: static; background: none; }
+  .others > .glyph { display: block; margin: 14px 0 4px; }
 
   /* A reply's markdown. */
   .said.prose { white-space: normal; }
@@ -381,7 +399,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   }
 
   @media (prefers-reduced-motion: reduce) {
-    mark.at, .flag.at, .step.at, mark[data-type=leak].at { animation: none; }
+    mark.at, .flag.at, .step.at, .sub.at > summary, mark[data-type=leak].at { animation: none; }
   }
   @media (max-width: 960px) {
     .find { flex-wrap: wrap; }
@@ -447,7 +465,7 @@ export const DASHBOARD_HTML = `<!doctype html>
     <h3 id="session_title">Connecting</h3>
     <p id="session_note"></p>
     <div id="alerts"></div>
-    <div id="agents" role="group" aria-label="Agents in this session" hidden></div>
+    <div id="agents" role="group" aria-label="Sub agents in this session" hidden></div>
   </div>
   <div id="find" class="find">
     <input id="detail_search" type="search"
@@ -533,8 +551,24 @@ let shownId = 0;
 // The request shown instead of the session's newest: the one a leak or a
 // blocked call is in, until the reader picks a session or asks for the newest.
 let pinned = 0;
-// The subagent whose conversation is shown, or '' for the session's own.
-let agent = '';
+// The session's sub agents by id, each a block in the conversation.
+const subs = new Map();
+// The ids it was last laid out with: another one means laying it out again.
+let drawnSubs = '';
+// What each was first asked, from the oldest request seen: compaction rewrites it.
+const briefs = new Map();
+// shownId when the sub agents are shown without a request of the session's own.
+const BARE = -1;
+// Goes before the keys of folds and scrolls inside a sub agent's block.
+let keyPrefix = '';
+// The shown request's own search matches and marks outside its messages, kept
+// for when a block alone is drawn again.
+let mainMatches = 0;
+let beyond = [];
+// What a call passes on to an agent it starts.
+const CALL_KEYS = ['prompt', 'command', 'cmd', 'task', 'tasks'];
+// A shorter brief has to be the whole argument: inside a command it says little.
+const BRIEF_MIN = 12;
 let view = 'chat';
 // Which way the conversation runs: newest on top, or as it was said, oldest
 // on top, which reads like a page. The reader's choice, kept between visits.
@@ -673,53 +707,280 @@ function replaceKept(list, rows) {
   if (key !== undefined) rows.find((row) => row.dataset.key === key)?.focus();
 }
 
-// The session's agents, its own first and then each subagent in the order
-// first seen, so none moves out from under a click; nothing for a session
-// with none. A click shows that one's conversation, which then follows it.
+// The sub agents' newest request each, of a conversation where there is one.
+function newestOfEach(own) {
+  const newest = new Map();
+  for (const request of own) {
+    const had = request.agent && newest.get(request.agent.id);
+    if (request.agent && (!had || (!had.main && request.main)))
+      newest.set(request.agent.id, request);
+  }
+  return newest;
+}
+
+// The order first seen, so none moves out from under a click.
 const agentPlaces = new Map();
-function renderAgents(own, sent) {
-  const agents = new Map();
-  for (const request of own)
-    if (request.agent && !agents.has(request.agent.id)) agents.set(request.agent.id, request);
-  for (const request of own.slice().reverse())
-    if (request.agent && !agentPlaces.has(request.agent.id))
-      agentPlaces.set(request.agent.id, agentPlaces.size);
-  const shown = sent && sent.agent ? sent.agent.id : '';
-  const rows = agents.size === 0 ? [] : [['', 'Main agent'],
-    ...[...agents].sort(([a], [b]) => agentPlaces.get(a) - agentPlaces.get(b))
-      .map(([id, request]) => [id, request.agent.name, request.time])]
-    .map(([id, name, time]) => {
-      const button = byClass('button', 'small agent' + (id === shown ? ' on' : ''), name);
-      button.dataset.key = id;
-      button.setAttribute('aria-pressed', String(id === shown));
-      button.title = id ? 'Subagent: ' + name + '\\nLast request ' + clock(time)
-        : 'The session\\'s own conversation';
-      button.disabled = !id && !own.some((request) => request.main && !request.agent);
-      button.addEventListener('click', () => {
-        agent = id;
-        pinned = 0;
-        shownId = 0;
-        folds.clear();
-        scrolls.clear();
-        return showSession();
-      });
-      return button;
-    });
+const byPlace = ([a], [b]) => agentPlaces.get(a) - agentPlaces.get(b);
+
+// The blocks to lay out; none where a sub agent's own request is what is shown.
+function noteSubs(own, sent) {
+  for (const { agent } of own.slice().reverse()) {
+    if (!agent) continue;
+    if (!agentPlaces.has(agent.id)) agentPlaces.set(agent.id, agentPlaces.size);
+    if (agent.brief && !briefs.has(agent.id)) briefs.set(agent.id, agent.brief);
+  }
+  const had = new Map(subs);
+  subs.clear();
+  if (sent && sent.agent) return;
+  for (const [id, request] of [...newestOfEach(own)].sort(byPlace))
+    subs.set(id, Object.assign(had.get(id) || { id }, { request }));
+}
+
+function subIds() {
+  return [...subs.keys()].join(' ');
+}
+
+// A button per sub agent, to jump to its block.
+function renderAgents(own) {
+  const rows = [...newestOfEach(own)].sort(byPlace).map(([id, { agent, time }]) => {
+    const button = byClass('button', 'small agent', agent.name);
+    button.dataset.key = id;
+    button.title = 'Sub agent: ' + agent.name + '\\nLast request ' + clock(time);
+    button.addEventListener('click', () => showSub(id));
+    return button;
+  });
   byId('agents').hidden = rows.length === 0;
   replaceKept(byId('agents'), rows);
 }
 
+async function showSub(id) {
+  view = 'chat';
+  only = undefined;
+  pinned = 0;
+  shownId = 0;
+  folds.set('sub ' + id, true);
+  await showSession();
+  reveal(subs.get(id)?.node, 'start');
+}
+
+// A place shown: what holds it opened, pulsing and in view.
+function reveal(spot, block = 'center') {
+  if (!spot) return;
+  for (let open = spot.closest('details'); open; open = open.parentElement.closest('details'))
+    open.open = true;
+  spot.classList.remove('at');
+  void spot.offsetWidth;
+  spot.classList.add('at');
+  spot.scrollIntoView({ block });
+}
+
+function squash(text) {
+  return text.replace(/\\s+/g, ' ').trim();
+}
+
+// What a call hands to whatever it starts, also as it reads once the shell's
+// quoting is off a command.
+function callTexts(text) {
+  const args = parsed(text);
+  if (!args || typeof args !== 'object') return [];
+  return CALL_KEYS.flatMap((key) => [args[key]].flat())
+    .filter((value) => typeof value === 'string')
+    .flatMap((value) => [squash(value),
+      squash(value.replace(/'\\\\''/g, "'").replace(/\\\\(["$\`\\\\])/g, '$1'))]);
+}
+
+// Which call started which sub agent: one whose prompt or command holds what
+// the agent was first asked, the whole argument before a part of one. Each
+// call takes at most one.
+function assign(calls, list) {
+  const placed = new Map();
+  const taken = new Set();
+  const wanted = list.map((sub) => [sub, squash(briefs.get(sub.id) || '')])
+    .filter(([, brief]) => brief)
+    .sort((a, b) => b[1].length - a[1].length);
+  for (const exact of [true, false])
+    for (const [sub, brief] of wanted) {
+      if (taken.has(sub) || (!exact && brief.length < BRIEF_MIN)) continue;
+      const call = calls.find(([slot, texts]) => !placed.has(slot) &&
+        texts.some((text) => (exact ? text === brief : text.includes(brief))));
+      if (!call) continue;
+      placed.set(call[0], sub);
+      taken.add(sub);
+    }
+  return placed;
+}
+
+// Where the blocks go among a request's calls; the free ones may yet belong to
+// a call in the reply being written.
+function placement(items) {
+  if (subs.size === 0) return undefined;
+  const all = [...subs.values()];
+  const at = assign(items.filter((item) => item.kind === 'tool_call')
+    .map((item) => [item, callTexts(item.text)]), all);
+  const taken = new Set(at.values());
+  return { all, at, free: all.filter((sub) => !taken.has(sub)),
+    others: byClass('div', 'others') };
+}
+
+// The reply's calls with their blocks; the rest go in the group of the others,
+// so none is dropped.
+function placeRest(place, parts) {
+  const placed = assign(parts.filter((part) => part.kind === 'tool')
+    .map((part) => [part, callTexts(part.text)]), place.free);
+  const taken = new Set(placed.values());
+  const left = place.free.filter((sub) => !taken.has(sub));
+  place.others.replaceChildren(...(left.length === 0 ? []
+    : [byClass('div', 'glyph', 'Other sub agents'), ...left.map((sub) => sub.node)]));
+  return placed;
+}
+
+// A sub agent's block, shut until the reader opens it.
+function subBlock(sub) {
+  const box = byClass('details', 'sub');
+  const head = document.createElement('summary');
+  sub.model = byClass('span', 'sub_model');
+  sub.time = byClass('span', 'sub_time');
+  head.append(byClass('span', 'sub_tag', 'Sub agent'),
+    byClass('span', 'sub_name', sub.request.agent.name), sub.model, sub.time);
+  sub.inside = byClass('div', 'sub_body');
+  box.append(head, sub.inside);
+  sub.node = box;
+  box.open = Boolean(folds.get('sub ' + sub.id));
+  // A shut block's request is not held on to.
+  if (!box.open) sub.data = undefined;
+  fillSub(sub);
+  box.addEventListener('toggle', () => toggleSub(sub, box));
+  return box;
+}
+
+async function toggleSub(sub, box) {
+  if (!box.open) {
+    folds.delete('sub ' + sub.id);
+    return;
+  }
+  folds.set('sub ' + sub.id, true);
+  if (sub.node !== box || sub.filled === sub.request.id) return;
+  await loadSub(sub);
+  if (sub.node === box && box.open) drawSub(sub);
+}
+
+// An open block's newest request, kept with the block: the few texts the page
+// holds would drop it, and each redraw would fetch it again.
+async function loadSub(sub) {
+  const id = sub.request.id;
+  if (sub.data?.id === id) return;
+  if (!(await load(id))) {
+    sub.data = { id };
+    return;
+  }
+  const text = texts.get(id);
+  const masked = values.get(id) || [];
+  const [found, reply] = await Promise.all([
+    fetch('${REQUEST_PATH}?earlier&id=' + id, { cache: 'no-store' }),
+    fetch('${REQUEST_PATH}?reply&id=' + id, { cache: 'no-store' }),
+  ]);
+  sub.data = { id, text, masked, body: parsed(text),
+    earlier: found.ok ? await found.json() : [],
+    reply: reply.ok ? await reply.json() : undefined };
+}
+
+async function loadOpenSubs() {
+  for (const sub of subs.values()) if (folds.get('sub ' + sub.id)) await loadSub(sub);
+}
+
+// An open block's conversation, drawn as the session's own is.
+function fillSub(sub) {
+  const { data, request } = sub;
+  sub.time.textContent = clock(request.time);
+  sub.model.textContent = request.agent.model || data?.body?.model || '';
+  sub.matches = 0;
+  sub.unmarked = {};
+  sub.live = undefined;
+  sub.filled = sub.node.open && data ? data.id : undefined;
+  if (!sub.filled) {
+    sub.inside.replaceChildren();
+    return;
+  }
+  const body = data.body;
+  const items = body && typeof body === 'object'
+    ? withReply(withEarlier(turns(body), data.earlier), data.reply) : [];
+  if (items.length === 0) {
+    sub.inside.replaceChildren(byClass('p', 'count', 'No conversation of it is kept.'));
+    return;
+  }
+  const outer = [unmarked, liveBox, keyPrefix];
+  unmarked = {};
+  liveBox = undefined;
+  keyPrefix = 'sub ' + sub.id + ' ';
+  const marks = marksFor(chosen, data.masked);
+  const { leaks, wants } = leaksFor(chosen, body);
+  const all = { plain: marks.plain.concat(wants), model: marks.model.concat(wants) };
+  const shown = conversation(items, all, byId('detail_search').value.trim(), leaks);
+  const cut = request.cut ? [byClass('p', 'count', 'Cut at ' +
+    '${BODY_BYTES_MAX / 1048576} MiB of ' + bytes(request.size))] : [];
+  sub.inside.replaceChildren(...cut, ...shown.nodes);
+  sub.matches = shown.matches;
+  sub.unmarked = unmarked;
+  sub.live = liveBox;
+  [unmarked, liveBox, keyPrefix] = outer;
+}
+
+// One block drawn again, the conversation around it left as it was.
+function drawSub(sub) {
+  if (!sub.node) return;
+  fillSub(sub);
+  restoreScrolls(sub.node);
+  showMatches();
+}
+
+function restoreScrolls(node) {
+  for (const body of node.querySelectorAll('.body[data-key]'))
+    if (scrolls.has(body.dataset.key)) body.scrollTop = scrolls.get(body.dataset.key);
+}
+
+function showMatches() {
+  let matches = mainMatches;
+  for (const sub of subs.values()) if (sub.node) matches += sub.matches;
+  byId('detail_count').textContent = byId('detail_search').value.trim()
+    ? plural(matches, 'match') : '';
+  renderLegend(byId('viewer').classList.contains('raw'), beyond);
+}
+
+function selecting(node) {
+  const selected = window.getSelection?.();
+  return Boolean(selected && !selected.isCollapsed && node.contains?.(selected.anchorNode));
+}
+
+// Sub agents' new requests, drawn in their blocks alone.
+async function followSubs(session) {
+  for (const sub of subs.values()) {
+    if (!sub.node) continue;
+    sub.time.textContent = clock(sub.request.time);
+    if (!sub.node.open || sub.filled === sub.request.id) continue;
+    if (selecting(sub.node)) {
+      deferred = true;
+      continue;
+    }
+    await loadSub(sub);
+    if (chosen !== session) return;
+    drawSub(sub);
+  }
+}
+
 // Nothing to search or mark: what the last conversation left there goes.
-function noConversation(own = []) {
-  renderAgents(own);
+function noConversation() {
+  subs.clear();
+  drawnSubs = '';
+  renderAgents([]);
   byId('find').hidden = true;
   byId('view_note').textContent = '';
   byId('detail_count').textContent = '';
   byId('legend').replaceChildren();
 }
 
-function choose(id, pin = 0) {
-  agent = '';
+function choose(id, pin = 0, open) {
+  subs.clear();
+  drawnSubs = '';
   chosen = id;
   pinned = pin;
   shownId = 0;
@@ -727,6 +988,7 @@ function choose(id, pin = 0) {
   // are not this one's.
   folds.clear();
   scrolls.clear();
+  if (open) folds.set('sub ' + open, true);
   renderSessions();
   return showSession();
 }
@@ -742,46 +1004,60 @@ async function goTo(entry) {
   const id = entry.session || OTHER;
   view = 'chat';
   only = undefined;
-  const holding = await requestHolding(entry, id);
+  const found = await requestHolding(entry, id);
   if (id === chosen) {
-    pinned = holding;
+    pinned = found.pin;
     shownId = 0;
+    if (found.sub) folds.set('sub ' + found.sub, true);
     await showSession();
   } else {
-    await choose(id, holding);
+    await choose(id, found.pin, found.sub);
   }
-  const spot = spotOf(byId('viewer'), entry);
-  if (!spot) return;
-  for (let open = spot.closest('details'); open; open = open.parentElement.closest('details'))
-    open.open = true;
-  spot.classList.remove('at');
-  void spot.offsetWidth;
-  spot.classList.add('at');
-  spot.scrollIntoView({ block: 'center' });
+  const node = found.sub && subs.get(found.sub)?.node;
+  reveal(node ? spotOf(node, entry) || node : spotOf(byId('viewer'), entry, true));
 }
 
 // The node to show for an entry: a leak's own mark, else its flag; a blocked
 // call's card.
-function spotOf(viewer, entry) {
+function spotOf(scope, entry, main) {
   if (entry.type === 'blocked')
-    return entry.call ? viewer.querySelector('[data-call="' + entry.call + '"]') : null;
-  return viewer.querySelector('mark[data-leak="' + entry.id + '"]') ||
-    viewer.querySelector('.flag[data-leak="' + entry.id + '"]');
+    return entry.call ? spotIn(scope, '[data-call="' + entry.call + '"]', main) : null;
+  return spotIn(scope, 'mark[data-leak="' + entry.id + '"]', main) ||
+    spotIn(scope, '.flag[data-leak="' + entry.id + '"]', main);
 }
 
-// The kept request of the session that holds an entry's place, or 0.
+// In the session's own conversation, a place there before a sub agent's copy
+// of the same history.
+function spotIn(scope, selector, main) {
+  const first = scope.querySelector(selector);
+  if (!main || subs.size === 0 || !first?.closest('.sub')) return first;
+  return [...scope.querySelectorAll(selector)].find((node) => !node.closest('.sub')) || first;
+}
+
+// Where an entry's place can be shown: in a sub agent's block when its newest
+// request holds it, else pinned on the kept request that does, if any.
 async function requestHolding(entry, id) {
-  if (id === OTHER) return 0;
+  if (id === OTHER) return { pin: 0 };
   const list = await (await fetch('${REQUESTS_PATH}', { cache: 'no-store' })).json();
   const own = (list.requests || []).filter((request) => request.session === id);
   const order = new Set([...own.filter((request) => request.turn === entry.turn),
+    ...own.filter((request) => request.main && !request.agent),
     ...own.filter((request) => request.main), ...own]);
   for (const request of order) {
-    if (!(await load(request.id))) continue;
-    const body = parsed(texts.get(request.id));
-    if (body && placeOf(entry, body)) return request.id;
+    if (!(await holds(entry, request.id))) continue;
+    if (!request.agent) return { pin: request.id };
+    const newest = newestOfEach(own).get(request.agent.id);
+    if (newest.id === request.id || (await holds(entry, newest.id)))
+      return { pin: 0, sub: request.agent.id };
+    return { pin: request.id };
   }
-  return 0;
+  return { pin: 0 };
+}
+
+async function holds(entry, id) {
+  if (!(await load(id))) return false;
+  const body = parsed(texts.get(id));
+  return Boolean(body && placeOf(entry, body));
 }
 
 function parsed(text) {
@@ -963,32 +1239,39 @@ async function showSession() {
   }
   const own = list.requests.filter((request) => request.session === known.id);
   const sent = (pinned && own.find((request) => request.id === pinned)) ||
-    (agent && own.find((request) => request.agent && request.agent.id === agent)) ||
     own.find((request) => request.main && !request.agent) ||
-    own.find((request) => request.main) || own[0];
-  if (!sent) {
-    noConversation(own);
+    own.find((request) => !request.agent);
+  noteSubs(own, sent);
+  if (!sent && subs.size === 0) {
+    noConversation();
     viewer.classList.add('raw');
     viewer.textContent = 'No request of this session is kept any more.';
     return;
   }
-  // A leak's own request may be a subagent's: 'show newest' then stays with it.
-  if (sent.id === pinned) agent = sent.agent ? sent.agent.id : '';
-  renderAgents(own, sent);
+  renderAgents(own);
   byId('find').hidden = false;
-  if (sent.id === shownId) return;
+  const id = sent ? sent.id : BARE;
+  if (id === shownId && drawnSubs === subIds()) return followSubs(known.id);
   const selected = window.getSelection?.();
   deferred = shownId !== 0 && Boolean(selected && !selected.isCollapsed &&
     viewer.contains(selected.anchorNode));
   if (deferred) return;
-  if (!(await load(sent.id))) return;
+  if (sent && !(await load(sent.id))) return;
   if (chosen !== known.id) return;
   const first = shownId === 0;
-  shownId = sent.id;
+  shownId = id;
+  await loadOpenSubs();
+  if (chosen !== known.id) return;
+  noteSent(sent);
+  showText(first ? 'top' : 'keep');
+}
+
+// When the shown request left, and the way back from one held on to.
+function noteSent(sent) {
   const note = byId('view_note');
-  note.textContent = 'As sent ' + clock(sent.time) +
+  note.textContent = !sent ? '' : 'As sent ' + clock(sent.time) +
     (sent.cut ? ', cut at ${BODY_BYTES_MAX / 1048576} MiB of ' + bytes(sent.size) : '');
-  if (sent.id === pinned) {
+  if (sent && sent.id === pinned) {
     // Held on the request a leak or block is in: newer turns do not move it.
     const newest = byClass('button', 'small more', 'show newest');
     newest.addEventListener('click', () => {
@@ -998,7 +1281,6 @@ async function showSession() {
     });
     note.append(', where it was found ', newest);
   }
-  showText(first ? 'top' : 'keep');
 }
 
 // A kept request's text and masked values, fetched once. false: not kept.
@@ -1012,8 +1294,9 @@ async function load(id) {
   texts.set(id, await response.text());
   values.set(id, masked.ok ? await masked.json() : []);
   // The page may show an older turn again, so the last few are kept.
+  // Never the shown one: a sub agent's requests would push it out.
   while (texts.size > TEXTS_MAX) {
-    const oldest = texts.keys().next().value;
+    const oldest = [...texts.keys()].find((key) => key !== shownId);
     texts.delete(oldest);
     values.delete(oldest);
     replies.delete(oldest);
@@ -1243,7 +1526,9 @@ async function poll() {
       scrolls.clear();
       shownId = 0;
       pinned = 0;
-      agent = '';
+      subs.clear();
+      briefs.clear();
+      drawnSubs = '';
       redraw = true;
       // The proxy restarted. What it noted before this poll was asked for from
       // the old one's place, so it is asked for again from the start.
@@ -1288,25 +1573,43 @@ async function poll() {
 // and can be megabytes.
 let reading = false;
 async function readReply() {
-  const id = shownId;
-  const known = replies.get(id);
-  if (!id || reading) return;
+  if (!shownId || reading) return;
   reading = true;
   try {
-    if (!earlier.has(id)) await readEarlier(id);
-    if (known && known.done) return;
-    const response = await fetch('${REQUEST_PATH}?reply&id=' + id, { cache: 'no-store' });
-    // No longer kept: there is no more to come.
-    const reply = response.ok ? await response.json() : { ...known, parts: known?.parts || [],
-      done: true };
-    const same = known && JSON.stringify(known) === JSON.stringify(reply);
-    replies.set(id, reply);
-    if (id !== shownId || same) return;
-    if (reply.done || !liveBox) showText('keep');
-    else drawLive(reply);
+    if (shownId !== BARE) await readShown(shownId);
+    for (const sub of [...subs.values()]) await readSubReply(sub);
   } finally {
     reading = false;
   }
+}
+
+async function readShown(id) {
+  const known = replies.get(id);
+  if (!earlier.has(id)) await readEarlier(id);
+  if (known && known.done) return;
+  const response = await fetch('${REQUEST_PATH}?reply&id=' + id, { cache: 'no-store' });
+  // No longer kept: there is no more to come.
+  const reply = response.ok ? await response.json() : { ...known, parts: known?.parts || [],
+    done: true };
+  const same = known && JSON.stringify(known) === JSON.stringify(reply);
+  replies.set(id, reply);
+  if (id !== shownId || same) return;
+  if (reply.done || !liveBox) showText('keep');
+  else drawLive(reply);
+}
+
+// The same for an open block's reply.
+async function readSubReply(sub) {
+  const data = sub.data;
+  if (!sub.node?.open || !data?.text || data.reply?.done) return;
+  const response = await fetch('${REQUEST_PATH}?reply&id=' + data.id, { cache: 'no-store' });
+  const reply = response.ok ? await response.json()
+    : { parts: data.reply?.parts || [], done: true };
+  if (sub.data !== data || selecting(sub.node) ||
+    JSON.stringify(reply) === JSON.stringify(data.reply)) return;
+  data.reply = reply;
+  if (reply.done || !sub.live) drawSub(sub);
+  else drawLive(reply, sub.live);
 }
 
 // Earlier turns' thinking, read once: those replies are over by the time the
@@ -1344,7 +1647,7 @@ function withReply(items, reply) {
 
 // What the model has written so far, each part as the conversation shows it,
 // the one being written open. Newest first or last, as the rest is.
-function replySteps({ parts, done }, at, wants, needle) {
+function replySteps({ parts, done }, at, wants, needle, placed = new Map()) {
   let matches = 0;
   const nodes = parts.map((part, nth) => {
     const writing = !done && nth === parts.length - 1;
@@ -1364,11 +1667,11 @@ function replySteps({ parts, done }, at, wants, needle) {
     }
     matches += shown.matches;
     if (shown.fold) remember(shown.fold, at + ':' + nth);
-    return shown.node;
+    return placed.has(part) ? [shown.node, placed.get(part).node] : [shown.node];
   });
   if (!done)
-    nodes.push(byClass('div', 'writing', parts.length ? 'Writing' : 'Waiting for the model'));
-  return { nodes: oldestFirst ? nodes : nodes.reverse(), matches };
+    nodes.push([byClass('div', 'writing', parts.length ? 'Writing' : 'Waiting for the model')]);
+  return { nodes: (oldestFirst ? nodes : nodes.reverse()).flat(), matches };
 }
 
 // Its first line, a reasoning summary's title most often: a bare "Thinking"
@@ -1380,9 +1683,9 @@ function thinkingHead(text) {
 
 // The reply drawn again in its box. A selection in it is left alone until the
 // reader lets go, and the scroll stays on what they were reading.
-function drawLive(reply) {
+function drawLive(reply, live = liveBox) {
   const viewer = byId('viewer');
-  const { box, at, wants, needle } = liveBox;
+  const { box, at, wants, needle, prefix, place } = live;
   const selected = window.getSelection?.();
   if (selected && !selected.isCollapsed && box.contains(selected.anchorNode)) return;
   const top = viewer.scrollTop;
@@ -1394,10 +1697,16 @@ function drawLive(reply) {
   const ends = new Map();
   for (const body of box.querySelectorAll('.body[data-key]'))
     ends.set(body.dataset.key, body.scrollHeight - body.scrollTop - body.clientHeight <= 24);
-  box.replaceChildren(...replySteps(reply, at, wants, needle).nodes);
+  const placed = place && placeRest(place, reply.parts);
+  const outer = keyPrefix;
+  keyPrefix = prefix;
+  box.replaceChildren(...replySteps(reply, at, wants, needle, placed).nodes);
+  keyPrefix = outer;
   for (const body of box.querySelectorAll('.body[data-key]')) {
     const key = body.dataset.key;
-    body.scrollTop = ends.get(key) === false ? scrolls.get(key) || 0 : body.scrollHeight;
+    // A block moved in here keeps its own places.
+    const follows = key.startsWith(prefix + at + ':') && ends.get(key) !== false;
+    body.scrollTop = follows ? body.scrollHeight : scrolls.get(key) || 0;
   }
   if (oldestFirst) viewer.scrollTop = atEnd ? viewer.scrollHeight : top;
   else viewer.scrollTop = passed ? top + viewer.scrollHeight - height : top;
@@ -1722,7 +2031,8 @@ function fold(className, head, text, wants, needle, label) {
 // A fold as the reader last left it, unless the search has a match inside:
 // that opens it. Only a choice that differs from the page's own is kept, so
 // a turn the reader never touched closes once a newer one arrives.
-function remember(box, key) {
+function remember(box, name) {
+  const key = keyPrefix + name;
   const body = box.querySelector(':scope > .body');
   if (body) {
     body.dataset.key = key;
@@ -1771,7 +2081,7 @@ function said(className, glyph, text, wants, needle) {
 // read. The model's own words get
 // the marks that say which stand-ins came back to it real; a leak is flagged
 // on the message it was found in.
-function conversation(items, marks, needle, leaks) {
+function conversation(items, marks, needle, leaks, place) {
   const results = new Map();
   for (const item of items)
     if (item.kind === 'tool_result' && item.id) results.set(item.id, item);
@@ -1845,6 +2155,8 @@ function conversation(items, marks, needle, leaks) {
   };
   const plain = marks.plain;
   const model = marks.model;
+  for (const sub of place?.all || []) subBlock(sub);
+  let rest = false;
   for (const item of items) {
     if (prompts.has(item.at) && item.at !== started) {
       started = item.at;
@@ -1875,9 +2187,11 @@ function conversation(items, marks, needle, leaks) {
       put(item, fold('meta', thinkingHead(item.text), item.text, plain, needle, 'agent'));
     } else if (item.kind === 'live') {
       const box = byClass('div', 'live');
-      const steps = replySteps(item.reply, item.at, model, needle);
+      const placed = place && placeRest(place, item.reply.parts);
+      rest = true;
+      const steps = replySteps(item.reply, item.at, model, needle, placed);
       box.append(...steps.nodes);
-      liveBox = { box, at: item.at, wants: model, needle };
+      liveBox = { box, at: item.at, wants: model, needle, prefix: keyPrefix, place };
       put(item, { node: box, matches: steps.matches });
     } else if (item.kind === 'tool_call') {
       const result = item.id ? results.get(item.id) : undefined;
@@ -1896,6 +2210,8 @@ function conversation(items, marks, needle, leaks) {
         shown.node.querySelector('.gist').textContent = oneLine(output, 300);
       shown.node.firstChild.prepend(byClass('span', 'tool', item.name || 'tool'), args);
       put(item, shown, result ? [result.at] : []);
+      const agent = place?.at.get(item);
+      if (agent) groups[groups.length - 1].at(-1).push(agent.node);
       calls[calls.length - 1]++;
     } else if (item.kind === 'tool_result') {
       if (paired.has(item)) continue;
@@ -1906,10 +2222,14 @@ function conversation(items, marks, needle, leaks) {
       put(item, fold('meta', item.kind, item.text, plain, needle, item.who));
     }
   }
+  if (place && !rest) placeRest(place, []);
+  // Nothing of the session's own to hang them on: the group stands alone.
+  if (place && nodes.length === 0) return { nodes: [place.others], matches };
   nodes.forEach((node, index) => {
     if (!oldestFirst) groups[index].reverse();
     for (const group of groups[index]) node.append(...group);
     const latest = index === nodes.length - 1;
+    if (place && latest) node.append(place.others);
     const said = [];
     if (calls[index] > 0) said.push(plural(calls[index], 'tool call'));
     if (repeats[index] > 0) said.push(plural(repeats[index], 'repeated note') + ' hidden');
@@ -2066,7 +2386,8 @@ function renderLegend(raw, beyond = []) {
     const marks = [...viewer.querySelectorAll(selector)];
     if (marks.length === 0) return [];
     const key = byClass('button', 'key ' + type + (type === only ? ' on' : ''));
-    const over = unmarked[type] || 0;
+    let over = unmarked[type] || 0;
+    for (const sub of subs.values()) if (sub.node) over += sub.unmarked[type] || 0;
     key.append(byClass('mark', '', String(marks.length + over)), ' ' + words +
       (over ? ' (first ' + marks.length + ' marked)' : ''));
     key.dataset.type = type;
@@ -2118,7 +2439,7 @@ function outside(body, wants, rest = {}) {
 // clearing the filter puts back what was there before.
 function narrow(viewer) {
   const kind = MARK_KINDS.find(([type]) => type === only);
-  for (const turn of viewer.querySelectorAll(':scope > details.turn')) {
+  for (const turn of viewer.querySelectorAll('details.turn')) {
     let any = false;
     for (const child of [...turn.children].slice(1)) {
       const keep = !kind || child.querySelector(kind[1]) !== null;
@@ -2132,7 +2453,8 @@ function narrow(viewer) {
 // The kept text laid out, at the top for a session just picked, where the
 // reader was when a newer turn arrives, at the first match for a search.
 function showText(place) {
-  const text = texts.get(shownId);
+  const alone = shownId === BARE;
+  const text = alone ? '' : texts.get(shownId);
   if (text === undefined) return;
   const viewer = byId('viewer');
   const needle = byId('detail_search').value.trim();
@@ -2148,8 +2470,9 @@ function showText(place) {
   const body = shownBody.body;
   const items = body && typeof body === 'object'
     ? withReply(withEarlier(turns(body), earlier.get(shownId)), replies.get(shownId)) : [];
-  const raw = view === 'raw' || items.length === 0;
-  byId('view_chat').disabled = items.length === 0;
+  const raw = !alone && (view === 'raw' || items.length === 0);
+  byId('view_chat').disabled = !alone && items.length === 0;
+  byId('view_raw').disabled = alone;
   for (const button of document.querySelectorAll('.view'))
     button.classList.toggle('on', button.dataset.view === (raw ? 'raw' : 'chat'));
   // The newest is on top, so a reader there sees it arrive, and one who
@@ -2163,21 +2486,23 @@ function showText(place) {
   viewer.replaceChildren();
   liveBox = undefined;
   unmarked = {};
+  for (const sub of subs.values()) sub.node = undefined;
+  drawnSubs = subIds();
   let matches = 0;
   if (raw) {
     matches = markInto(viewer, text, marks.plain, needle);
   } else {
     const { leaks, wants } = leaksFor(chosen, body);
     const all = { plain: marks.plain.concat(wants), model: marks.model.concat(wants) };
-    const shown = conversation(items, all, needle, leaks);
+    const shown = conversation(items, all, needle, leaks, placement(items));
     viewer.append(...shown.nodes);
     matches = shown.matches;
-    for (const body of viewer.querySelectorAll('.body[data-key]'))
-      if (scrolls.has(body.dataset.key)) body.scrollTop = scrolls.get(body.dataset.key);
+    restoreScrolls(viewer);
   }
-  byId('detail_count').textContent = needle ? plural(matches, 'match') : '';
+  mainMatches = matches;
+  beyond = raw ? [] : outside(body, marks.plain, shownBody.rest);
   foundAt = 0;
-  renderLegend(raw, raw ? [] : outside(body, marks.plain, shownBody.rest));
+  showMatches();
   const first = needle ? viewer.querySelector('mark[data-type=found]') : null;
   if (first && place === 'find') {
     first.classList.add('at');

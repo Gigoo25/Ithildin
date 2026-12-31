@@ -1142,6 +1142,7 @@ function requestContext(
   const shown = session?.parent ?? session?.id;
   // Shown on the dashboard, so held to what a session's title is (nameSession).
   if (agent && watchHits(scanned, agent.name)) agent.name = "Subagent";
+  if (agent?.brief && watchHits(scanned, agent.brief)) delete agent.brief;
   return {
     route,
     endpoint,

@@ -1539,3 +1539,341 @@ describe("dashboard", () => {
     expect((await handler(dashboard("/dashboard/activity"))).status).toBe(200);
   });
 });
+
+// Enough of a DOM to nest in: parents, classes and the selectors the page asks with.
+class Node {
+  tag: string;
+  kids: Array<Node | string> = [];
+  parent: Node | null = null;
+  className = "";
+  dataset: Record<string, string> = {};
+  style = { setProperty() {} };
+  open = false;
+  value = "";
+  scrolled = 0;
+  scrollTop = 0;
+  scrollHeight = 0;
+  [more: string]: any;
+  constructor(tag: string) {
+    this.tag = tag;
+  }
+  get children() {
+    return this.kids.filter((kid): kid is Node => typeof kid !== "string");
+  }
+  get firstChild() {
+    return this.children[0];
+  }
+  get parentElement() {
+    return this.parent;
+  }
+  get textContent(): string {
+    return this.kids.map((kid) => (typeof kid === "string" ? kid : kid.textContent)).join("");
+  }
+  set textContent(text: string) {
+    this.kids = text === "" ? [] : [String(text)];
+  }
+  get classList() {
+    const names = () => this.className.split(" ").filter(Boolean);
+    const set = (name: string, on: boolean) => {
+      const rest = names().filter((each) => each !== name);
+      this.className = (on ? [...rest, name] : rest).join(" ");
+    };
+    return {
+      contains: (name: string) => names().includes(name),
+      add: (name: string) => set(name, true),
+      remove: (name: string) => set(name, false),
+      toggle: (name: string, on = !names().includes(name)) => set(name, on),
+    };
+  }
+  adopt(kids: Array<Node | string>) {
+    for (const kid of kids)
+      if (typeof kid !== "string") {
+        if (kid.parent) kid.parent.kids = kid.parent.kids.filter((each) => each !== kid);
+        kid.parent = this;
+      }
+    return kids;
+  }
+  append(...kids: Array<Node | string>) {
+    this.kids.push(...this.adopt(kids));
+  }
+  prepend(...kids: Array<Node | string>) {
+    this.kids.unshift(...this.adopt(kids));
+  }
+  appendChild(kid: Node) {
+    this.append(kid);
+    return kid;
+  }
+  replaceChildren(...kids: Array<Node | string>) {
+    this.kids = [];
+    this.append(...kids);
+  }
+  addEventListener(type: string, listener: () => void) {
+    this["on" + type] = listener;
+  }
+  setAttribute() {}
+  scrollIntoView() {
+    this.scrolled++;
+  }
+  getBoundingClientRect() {
+    return { top: 0, bottom: 0 };
+  }
+  matches(selector: string): boolean {
+    const nots = [...selector.matchAll(/:not\(([^)]*)\)/g)].map((found) => found[1]!);
+    const bare = selector.replace(/:not\([^)]*\)/g, "");
+    if (bare.includes(":") || nots.some((not) => this.matches(not))) return false;
+    const parts = bare.match(/\[[^\]]*\]|\.[\w-]+|^[\w-]+/g) ?? [];
+    return parts.every((part) => {
+      if (part.startsWith(".")) return this.classList.contains(part.slice(1));
+      if (!part.startsWith("[")) return this.tag === part;
+      const [, name, value] = /\[data-([\w-]+)(?:="?([^"\]]*)"?)?\]/.exec(part)!;
+      const held = this.dataset[name!];
+      return held !== undefined && (value === undefined || held === value);
+    });
+  }
+  querySelectorAll(selector: string): Node[] {
+    if (selector.startsWith(":scope > "))
+      return this.children.filter((kid) => kid.matches(selector.slice(9)));
+    return this.children.flatMap((kid) => [
+      ...(kid.matches(selector) ? [kid] : []),
+      ...kid.querySelectorAll(selector),
+    ]);
+  }
+  querySelector(selector: string): Node | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+  closest(selector: string): Node | null {
+    return this.matches(selector) ? this : (this.parent?.closest(selector) ?? null);
+  }
+  contains(other: unknown): boolean {
+    return this === other || this.children.some((kid) => kid.contains(other));
+  }
+}
+
+describe("sub agents in the conversation", () => {
+  const PARSER = "Read the parser tests. Say which of them fail.";
+  const DOCS = "Check the docs for stale commands.";
+  const LOST = "Count the lines of the vendored code.";
+  const call = (id: string, input: object) => ({ type: "tool_use", id, name: "Task", input });
+  const conversationOf = (...messages: unknown[]) =>
+    JSON.stringify({ tools: [{ name: "Task" }], messages });
+  const MAIN = conversationOf(
+    { role: "user", content: "look around" },
+    { role: "assistant", content: [call("a", { prompt: PARSER })] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "a", content: "ok" }] },
+    {
+      role: "assistant",
+      content: [call("b", { command: `local-llm start --bg "${DOCS}"` })],
+    },
+  );
+  const asked = (brief: string, said: string) =>
+    conversationOf({ role: "user", content: brief }, { role: "assistant", content: said });
+  const main = { id: 1, session: "s1", main: true, time: 1, turn: 1 };
+  const agent = (id: number, key: string, brief: string) => ({
+    ...main,
+    id,
+    turn: 2,
+    agent: { id: key, name: brief.split(".")[0], brief, model: "model-" + key },
+  });
+  const all = [agent(4, "lost", LOST), agent(3, "docs", DOCS), agent(2, "par", PARSER), main];
+
+  async function open(requests: unknown[], bodies: Record<number, string>) {
+    const nodes = new Map<string, Node>();
+    // What the page finds by id hangs off one root: the side grips move it.
+    const root = new Node("main");
+    const byId = (id: string) => {
+      const held = nodes.get(id) ?? nodes.set(id, new Node("div")).get(id)!;
+      held.parent ??= root;
+      return held;
+    };
+    const answers: Record<string, unknown> = {
+      "/dashboard/activity?since=0": {
+        entries: [{ id: 1, time: 1, type: "request", route: "anthropic", session: "s1" }],
+        next: 1,
+        stats: { leaked: 0, kinds: {}, routes: {}, requests: 0, startedAt: Date.now() },
+        watch: { known: 0, terms: 0, action: "flag" },
+        sessions: [{ id: "s1", name: "claude 1" }],
+      },
+    };
+    const serve = (list: unknown[], more: Record<number, string>) => {
+      answers["/dashboard/requests"] = { enabled: true, keep: 20, requests: list };
+      for (const [id, text] of Object.entries(more)) answers["/dashboard/request?id=" + id] = text;
+    };
+    serve(requests, bodies);
+    const fetched: string[] = [];
+    const fetch = async (url: string) => {
+      fetched.push(url);
+      const answer = answers[url];
+      return { ok: answer !== undefined, json: async () => answer, text: async () => answer };
+    };
+    const document = {
+      getElementById: byId,
+      createElement: (tag: string) => new Node(tag),
+      querySelectorAll: () => [],
+    };
+    const storage = { getItem: () => null, setItem() {} };
+    const intervals: (() => Promise<void>)[] = [];
+    const script = DASHBOARD_HTML.split("<script>")[1]!.split("</script>")[0]!;
+    new Function("document", "fetch", "localStorage", "window", "setInterval", script)(
+      document,
+      fetch,
+      storage,
+      {},
+      (run: () => Promise<void>) => intervals.push(run),
+    );
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
+    const viewer = byId("viewer");
+    let polled = 1;
+    const poll = async (...entries: unknown[]) => {
+      answers["/dashboard/activity?since=" + polled] = {
+        ...(answers["/dashboard/activity?since=0"] as object),
+        entries,
+        next: ++polled,
+      };
+      await intervals[0]!();
+      await settle();
+    };
+    const blocks = () => viewer.querySelectorAll(".sub");
+    const block = (name: string) =>
+      blocks().find((each) => each.querySelector(".sub_name")!.textContent.startsWith(name))!;
+    const toggle = async (node: Node, shown: boolean) => {
+      node.open = shown;
+      await node.ontoggle();
+      await settle();
+    };
+    const asks = (id: number) =>
+      fetched.filter((url) => url === "/dashboard/request?id=" + id).length;
+    return { byId, viewer, serve, poll, blocks, block, toggle, asks, settle };
+  }
+  const bodies = {
+    1: MAIN,
+    2: asked(PARSER, "two of them"),
+    3: asked(DOCS, "one is stale"),
+    4: asked(LOST, "plenty"),
+  };
+  // The call a block stands after, newest first as the page shows a turn.
+  const before = (node: Node) => {
+    const kin = node.parent!.children;
+    return kin[kin.indexOf(node) - 1]?.dataset.call;
+  };
+
+  it("puts each block after the call that started it, the unmatched one apart", async () => {
+    const page = await open(all, bodies);
+    expect(page.blocks()).toHaveLength(3);
+    const [parser, docs] = [page.block("Read"), page.block("Check")];
+    expect(docs.parent).toBe(parser.parent!);
+    expect(before(parser)).toBe("a");
+    expect(before(docs)).toBe("b");
+    const others = page.viewer.querySelector(".others")!;
+    expect(others.parent!.classList.contains("latest")).toBe(true);
+    expect(others.firstChild!.textContent).toBe("Other sub agents");
+    expect(page.block("Count").parent).toBe(others);
+    expect(parser.querySelector(".sub_tag")!.textContent).toBe("Sub agent");
+    expect(parser.querySelector(".sub_model")!.textContent).toBe("model-par");
+    expect(page.blocks().map((node) => node.open)).toEqual([false, false, false]);
+  });
+
+  it("loads a block when opened, follows it, and keeps it across a refresh", async () => {
+    const page = await open(all, bodies);
+    expect([page.asks(2), page.asks(3), page.asks(4)]).toEqual([0, 0, 0]);
+    await page.toggle(page.block("Read"), true);
+    expect(page.block("Read").textContent).toContain("two of them");
+    expect([page.asks(2), page.asks(3)]).toEqual([1, 0]);
+    // Its turn shut by the reader, the conversation's own left as they were.
+    const inner = page.block("Read").querySelector("details.turn")!;
+    await page.toggle(inner, false);
+    page.serve([{ ...main, id: 5 }, ...all.slice(0, 3)], { 5: MAIN });
+    // A poll draws the conversation again only for news of this session.
+    const news = (id: number) => ({ id, time: id, type: "request", session: "s1" });
+    await page.poll(news(5));
+    expect(page.block("Read").open).toBe(true);
+    expect(page.block("Check").open).toBe(false);
+    expect(page.block("Read").querySelector("details.turn")!.open).toBe(false);
+    expect(page.viewer.querySelector("details.turn")!.open).toBe(true);
+    expect(page.asks(2)).toBe(1);
+    // Its own newer request is drawn in the block, the conversation left alone.
+    const turn = page.viewer.children[0];
+    const newer = { ...agent(6, "par", PARSER), time: 2 };
+    page.serve([newer, { ...main, id: 5 }, ...all.slice(0, 2)], {
+      6: asked(PARSER, "three now"),
+    });
+    await page.poll(news(6));
+    expect(page.viewer.children[0]).toBe(turn!);
+    expect(page.block("Read").textContent).toContain("three now");
+  });
+
+  it("jumps to a block from its button, the conversation still the view", async () => {
+    const page = await open(all, bodies);
+    const button = page.byId("agents").children.find((each) => each.dataset.key === "docs")!;
+    await button.onclick();
+    await page.settle();
+    expect(page.block("Check").open).toBe(true);
+    expect(page.block("Check").scrolled).toBe(1);
+    expect(page.block("Check").textContent).toContain("one is stale");
+    expect(page.viewer.textContent).toContain("look around");
+  });
+
+  it("lands on a leak inside a sub agent's block", async () => {
+    const page = await open(all, bodies);
+    const leak = {
+      id: 9,
+      time: 9,
+      type: "leaked",
+      session: "s1",
+      turn: 2,
+      where: "messages[1].content",
+      start: 0,
+      length: 3,
+      preview: "o\u2026 (3)",
+    };
+    await page.poll(leak);
+    await page.byId("alerts").children[0]!.onclick();
+    await page.settle();
+    const docs = page.block("Check");
+    expect(docs.open).toBe(true);
+    const spot = docs.querySelector('mark[data-leak="9"]')!;
+    expect(spot.scrolled).toBe(1);
+    expect(spot.classList.contains("at")).toBe(true);
+  });
+
+  it("pins the older request a sub agent's newest no longer holds", async () => {
+    const newest = { ...agent(8, "par", PARSER), turn: 3 };
+    const page = await open([newest, agent(2, "par", PARSER), main], {
+      ...bodies,
+      8: asked(PARSER, "compacted"),
+    });
+    const where = "messages[1].content";
+    const leak = { id: 9, time: 9, type: "leaked", session: "s1", turn: 2, where, start: 0 };
+    await page.poll({ ...leak, length: 3, preview: "t\u2026 (3)" });
+    await page.byId("alerts").children[0]!.onclick();
+    await page.settle();
+    expect(page.blocks()).toHaveLength(0);
+    expect(page.viewer.textContent).toContain("two of them");
+    const back = page.byId("view_note").children.at(-1)!;
+    expect(back.textContent).toBe("show newest");
+    await back.onclick();
+    await page.settle();
+    expect(page.viewer.textContent).toContain("look around");
+    expect(page.blocks()).toHaveLength(1);
+  });
+
+  it("still shows them when no request of the session's own is kept", async () => {
+    const page = await open(all.slice(0, 3), bodies);
+    expect(page.blocks()).toHaveLength(3);
+    expect(page.block("Read").parent!.className).toBe("others");
+  });
+
+  it("shows a session without any as before", async () => {
+    const page = await open([main], bodies);
+    expect(page.blocks()).toHaveLength(0);
+    expect(page.viewer.querySelector(".others")).toBeNull();
+    expect(page.byId("agents").hidden).toBe(true);
+    expect(page.viewer.textContent).toContain("look around");
+  });
+});
+
+it("a brief is compared with its line breaks and indents collapsed", () => {
+  const source = /function squash\(text\) \{[\s\S]*?\n\}/.exec(DASHBOARD_HTML)?.[0];
+  const squash = new Function(`${source}; return squash;`)() as (text: string) => string;
+  expect(squash("  Assess this\n\n  class's tests ")).toBe("Assess this class's tests");
+});
