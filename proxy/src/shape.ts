@@ -68,8 +68,8 @@ export function shapingOn(env: Record<string, string | undefined> = process.env)
 
 // On the 5.5 models, a step misses the cache when a typed user turn follows
 // thinking the API dropped (CACHING.md, "Step misses on the 5.5 models"). So
-// a shaped request leaves out the thinking before its last typed user turn,
-// and the API has none there to drop. ITHILDIN_STRIP_THINKING=off sends it.
+// a shaped request leaves out the thinking from before its last step
+// (strippedTo), and the API has none there to drop. ITHILDIN_STRIP_THINKING=off sends it.
 export function stripThinkingOn(env: Record<string, string | undefined> = process.env): boolean {
   const value = setting("STRIP_THINKING", env)?.trim().toLowerCase();
   return value !== "off" && value !== "false" && value !== "0";
@@ -82,14 +82,24 @@ const BOUND_THINKING = /^claude-[a-z]+-5-/;
 // The index of the last user message a person typed, not only tool results,
 // or -1. Claude Code's reminders ride in user turns as text and count too.
 function lastTyped(list: unknown[]): number {
-  return list.findLastIndex((item) => {
-    const entry = record(item);
-    if (entry?.role !== "user") return false;
-    const content = entry.content;
-    return (
-      !Array.isArray(content) || content.some((block) => record(block)?.type !== "tool_result")
-    );
-  });
+  return list.findLastIndex(isTyped);
+}
+
+function isTyped(item: unknown): boolean {
+  const entry = record(item);
+  if (entry?.role !== "user") return false;
+  const content = entry.content;
+  return !Array.isArray(content) || content.some((block) => record(block)?.type !== "tool_result");
+}
+
+// The typed turn thinking is left out before: the first one from the request
+// that last stepped (it ended just before `stepped`), or the last one while
+// that request's loop still runs. Thinking after it was written against the
+// history as now shaped, so the API should keep it, and it stays until the
+// next step. Following the last typed turn rewrote a loop on every message.
+function strippedTo(list: unknown[], stepped: number): number {
+  const first = list.findIndex((item, at) => at >= stepped - 1 && isTyped(item));
+  return first >= 0 ? first : lastTyped(list);
 }
 
 export interface Shaped {
@@ -385,12 +395,13 @@ function cutoffFor(
   walk: Walk,
   body: Record<string, unknown>,
   write: Price,
-): { cutoff: number; previous: number } {
+): { cutoff: number; previous: number; stepped: number } {
   const forked = isSubagent(format, body) ? forkedAt(list) : -1;
-  if (isSubagent(format, body) && forked < 1) return { cutoff: 0, previous: 0 };
+  if (isSubagent(format, body) && forked < 1) return { cutoff: 0, previous: 0, stepped: 0 };
   const items = sizes(format, list, walk);
   let cutoff = 0;
   let previous = 0;
+  let stepped = 0;
   let turns = 0;
   let tokens = 0;
   let asked = -1;
@@ -402,7 +413,10 @@ function cutoffFor(
     if (item === undefined || isAssistant(format, list, end)) {
       const due = dueAt(turns, tokens);
       const step = { end, turns, from: cutoff, to: due, asked };
-      if (due > cutoff && pays(items, step, write)) cutoff = due;
+      if (due > cutoff && pays(items, step, write)) {
+        cutoff = due;
+        stepped = end;
+      }
       if (item !== undefined) previous = cutoff;
     }
     if (item === undefined) break;
@@ -411,7 +425,7 @@ function cutoffFor(
     if (isAssistant(format, list, end)) turns++;
   }
   // A fork's cutoff never moves, so no request of it steps.
-  return forked > 0 ? { cutoff, previous: cutoff } : { cutoff, previous };
+  return { cutoff, previous: forked > 0 ? cutoff : previous, stepped };
 }
 
 function remember(format: Format, item: unknown, walk: Walk): void {
@@ -685,13 +699,13 @@ function shapeConversation(
   if (!list) return;
   const walk: Walk = { calls: new Map(), outputs: new Map(), retrieval, compacted: new Map() };
   const price = cachePrice(wire, body.model, route);
-  const { cutoff, previous } = cutoffFor(format, list, walk, body, price);
+  const { cutoff, previous, stepped } = cutoffFor(format, list, walk, body, price);
   const kept = latestNotes(format, list, cutoff);
   const asked = lastAsked(format, list);
   // Only once something is old: the API drops nothing from an unshaped request.
   const bound =
     strip && format === "anthropic" && cutoff > 0 && BOUND_THINKING.test(String(body.model));
-  const typed = bound ? lastTyped(list) : -1;
+  const typed = bound ? strippedTo(list, stepped) : -1;
   // Leaving out the last loop's thinking changes the conversation from the
   // typed turn before it, and Anthropic looks only about 20 blocks back from
   // the newest marker, so after a long loop the read fell back to the

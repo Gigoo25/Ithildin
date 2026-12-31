@@ -1050,11 +1050,55 @@ describe("stripping thinking before a typed turn", () => {
   const request = (model: string, strip: boolean) =>
     shapeRequest("anthropic", { model, messages: around([], late) }, undefined, strip);
 
-  it("leaves out thinking before the last typed turn on a 5.x model, and keeps the loop's", () => {
-    const out = request("claude-opus-5-5", true)!.body.messages as Array<Record<string, unknown>>;
-    // The recent call's input stays whole: only its thinking goes.
-    expect(out.at(-5)?.content).toEqual([used]);
+  it("leaves out thinking from before the last step on a 5.x model, and keeps it since", () => {
+    const messages = around([], late);
+    // A turn after the cutoff, written before the request that stepped.
+    const at = messages.length - late.length - 7;
+    expect(messages[at]?.role).toBe("assistant");
+    const recent = messages[at]!.content as unknown[];
+    messages[at] = { role: "assistant", content: [thought, ...recent] };
+    const body = { model: "claude-opus-5-5", messages };
+    const out = shapeRequest("anthropic", body, undefined, true)!.body.messages as typeof messages;
+    // The recent call stays whole: only its thinking goes.
+    expect(out[at]?.content).toEqual(recent);
+    expect(out.at(-5)?.content).toEqual([thought, used]);
     expect(out.at(-2)?.content).toEqual([thought, used]);
+  });
+
+  it("changes nothing already sent when a message is typed between steps", () => {
+    const typed = (text: string) => ({ role: "user", content: [{ type: "text", text }] });
+    const small = { type: "tool_use", id: "u1", name: "Read", input: { file_path: "a" } };
+    const thinks = { role: "assistant", content: [thought, small] };
+    const read = (text: string) => ({
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "u1", content: text.repeat(1_500) }],
+    });
+    const messages: unknown[] = around([], late);
+    let before: string[] | undefined;
+    let steps = 0;
+    let rewrites = 0;
+    const rounds = Array.from({ length: 40 }, (_, i) => [
+      typed(`message ${i}`),
+      thinks,
+      read(`first ${i} `),
+      thinks,
+      read(`second ${i} `),
+    ]);
+    for (const message of rounds.flat()) {
+      messages.push(message);
+      // A request goes out after each user turn.
+      if (message === thinks) continue;
+      const body = { model: "claude-opus-5-5", messages: [...messages] };
+      const shaped = shapeRequest("anthropic", body, undefined, true)!;
+      const now = (shaped.body.messages as unknown[]).map((m) =>
+        JSON.stringify(m).replaceAll(/,"cache_control":\{[^}]*\}/g, ""),
+      );
+      if (shaped.step) steps++;
+      else if (before?.some((m, at) => m !== now[at])) rewrites++;
+      before = now;
+    }
+    expect(steps).toBeGreaterThan(0);
+    expect(rewrites).toBeLessThanOrEqual(steps);
   });
 
   it("marks the typed turn that started the stripped loop, where its entry ends", () => {
@@ -1072,9 +1116,10 @@ describe("stripping thinking before a typed turn", () => {
         JSON.stringify(message).includes("cache_control") ? [i] : [],
       );
     };
-    const start = messages.indexOf(asked);
-    expect(marks(true)).toContain(start);
-    expect(marks(false)).not.toContain(start);
+    const added = marks(true).filter((at) => !marks(false).includes(at));
+    expect(added).toHaveLength(1);
+    // At a typed turn from before the step, not one the later messages move.
+    expect(added[0]).toBeLessThan(messages.indexOf(asked));
   });
 
   it("strips nothing when off, or on a model whose thinking is not bound", () => {
