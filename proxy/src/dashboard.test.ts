@@ -463,6 +463,37 @@ describe("dashboard", () => {
     expect((await handler(dashboard("/dashboard/request?masked&id=9"))).status).toBe(404);
   });
 
+  it("names the masked parts of a text, for the chat that masked them only", async () => {
+    const handler = createHandler(
+      DEFAULT_ROUTES,
+      upstream(() => Response.json({ content: [] })),
+    );
+    // Only a request with tools is the chat itself.
+    await send(handler, { ...messages(`mail ${EMAIL}`), tools: [{ name: "Bash" }] });
+    const ask = (body: unknown, headers: Record<string, string> = {}) =>
+      handler(
+        new Request("http://127.0.0.1/dashboard/marks", {
+          method: "POST",
+          headers,
+          body: typeof body === "string" ? body : JSON.stringify(body),
+        }),
+      );
+    const parts = async (session: string, ...texts: string[]) =>
+      ((await (await ask({ session, texts })).json()) as { parts: string[] }).parts;
+    const own = "abcdef123456";
+    expect(await parts(own, `Wrote to ${EMAIL}.`, `and ${EMAIL} again`)).toEqual([EMAIL]);
+    expect(await parts(own, EMAIL.toUpperCase(), standIn)).toEqual([EMAIL.toUpperCase(), standIn]);
+    expect(await parts(own, `x${EMAIL}`, "nothing here")).toEqual([]);
+    expect(await parts("ffffff123456", EMAIL)).toEqual([]);
+    expect((await ask("{")).status).toBe(400);
+    expect((await ask("null")).status).toBe(400);
+    expect((await ask({ session: own })).status).toBe(400);
+    expect((await ask({ session: own, texts: [] }, { origin: "http://evil.test" })).status).toBe(
+      403,
+    );
+    expect((await handler(dashboard("/dashboard/marks"))).status).toBe(405);
+  });
+
   it("shows the endpoint as the upstream gets it, with a value in the path masked", async () => {
     const handler = createHandler(
       DEFAULT_ROUTES,

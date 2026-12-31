@@ -660,6 +660,7 @@ names. They answer only this machine, and not a page on another site:
 | `/health`    | GET    | `ok`, the route names, and the badge (`?session=<id>`)  |
 | `/selftest`  | GET    | runs the self-test; 503 with the failures when it fails |
 | `/dashboard` | GET    | the dashboard, and the data it reads below that path    |
+| `/dashboard/marks` | POST | which parts of the texts sent (`{session, texts}`) were masked in that chat |
 | `/mcp`       | POST   | the retrieve tool (MCP over HTTP)                       |
 | `/blocked`   | GET    | why a call was not run (`?call=<id>`); 404 for none     |
 

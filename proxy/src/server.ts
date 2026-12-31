@@ -28,6 +28,7 @@ import {
   heldGrants,
   identityEntries,
   initEngine,
+  maskedParts,
   redactHeaders,
   redactPath,
   redactQuery,
@@ -320,7 +321,9 @@ const OWN_CLIENT_HEADER = "x-ithildin-client";
 const CLIENT_NAME = /^[a-z][a-z0-9-]{0,23}$/;
 // One trailing slash is forgiven: `/dashboard/` is the same page.
 const OWN_PATH =
-  /^\/(?:(selftest|health|mcp|blocked)|(dashboard)(?:\/(activity|requests|request))?)\/?$/;
+  /^\/(?:(selftest|health|mcp|blocked)|(dashboard)(?:\/(activity|requests|request|marks))?)\/?$/;
+// Past any reply; a resumed chat sends its replies together.
+const MARKS_CHARS_MAX = 8 * 1024 * 1024;
 // Set by refuse() and removed by the handler, which logs the refusal for the
 // dashboard. It never reaches the client.
 const REFUSED_HEADER = "x-ithildin-refused";
@@ -1295,6 +1298,7 @@ export function createHandler(
     if (own === "health") return health(url, routes, book, proof, gated);
     if (own === "mcp") return answerMcp(request, stores.originals);
     if (own === "blocked") return blockedReply(url);
+    if (own === "marks") return marks(request, kept);
     if (own === "dashboard" || own === "activity" || own === "requests" || own === "request")
       return dashboard(own, url, { events, kept, names });
     if (gated && !proof?.ok) return refuseUnproven(proof);
@@ -1346,7 +1350,7 @@ function ownRefusal(own: string, request: Request, url: URL): Response | undefin
   const foreignOrigin = origin !== null && origin !== url.origin && !opened;
   if (!LOCAL_HOSTS.has(url.hostname) || foreignSite || foreignOrigin)
     return errorReply(403, "forbidden");
-  const allowed = own === "mcp" ? ["POST"] : ["GET", "HEAD"];
+  const allowed = own === "mcp" || own === "marks" ? ["POST"] : ["GET", "HEAD"];
   if (allowed.includes(request.method)) return undefined;
   return errorReply(405, `${request.method} not allowed`, { allow: allowed.join(", ") });
 }
@@ -1521,6 +1525,31 @@ function dashboard(
   const known = policy.known ? knownValues().length : 0;
   const watch = { terms: policy.terms.length, action: policy.action, known };
   return Response.json({ ...snapshot, watch, sessions: names.list() }, { headers });
+}
+
+// Which parts of the texts sent here were masked in the session's own chat, for
+// a harness to mark in a reply. The newest request carries the whole chat.
+async function marks(request: Request, kept: SentRequests): Promise<Response> {
+  const raw = await request.text();
+  if (raw.length > MARKS_CHARS_MAX) return errorReply(413, "too much text");
+  let body: { session?: unknown; texts?: unknown } | null;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return errorReply(400, "not JSON");
+  }
+  const { session, texts } = body ?? {};
+  if (typeof session !== "string" || !session || !Array.isArray(texts))
+    return errorReply(400, "needs a session and texts");
+  const last = kept
+    .list()
+    .requests.find((sent) => sent.main && !sent.agent && sent.session === shortSession(session));
+  const standIns = (last && kept.masked(last.id)) ?? [];
+  const parts = maskedParts(
+    standIns.map((value) => value.standIn),
+    texts.filter((text) => typeof text === "string"),
+  );
+  return Response.json({ parts }, { headers: { "cache-control": "no-store" } });
 }
 
 // What the session is called, from the traffic around it (titles.ts): the

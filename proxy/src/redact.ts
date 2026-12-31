@@ -2478,6 +2478,22 @@ export function swapText(text: string, tags: Set<string>): { text: string; swapp
   return { text: swap.input as string, swapped: swap.resolved.length };
 }
 
+// The parts of these texts a chat had masked, as written there: the real value
+// or a stand-in that was not swapped back. The caller learns nothing it did not
+// send, so a harness can mark them without being given the values.
+export function maskedParts(standIns: readonly string[], texts: readonly string[]): string[] {
+  const text = texts.join("\n");
+  const lower = text.toLowerCase();
+  const known = standIns
+    .flatMap((standIn) => [standIn, aliases().valueOf(standIn) ?? ""])
+    .filter((value) => value.trim().length > 2 && lower.includes(value.toLowerCase()))
+    .sort((a, b) => b.length - a.length)
+    .map((value) => value.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"));
+  if (known.length === 0) return [];
+  const whole = `(?<![\\p{L}\\p{N}])(?:${known.join("|")})(?![\\p{L}\\p{N}])`;
+  return [...new Set(text.match(new RegExp(whole, "giu")) ?? [])];
+}
+
 // A whole reply block: swapped, and recorded so the next request gives the
 // model back exactly what it wrote (replay.ts).
 export function swapWholeText(text: string, tags: Set<string>): { text: string; swapped: number } {
