@@ -83,6 +83,45 @@ describe("status book", () => {
     expect(book.lookup("s", undefined)?.turn).toBe(0);
   });
 
+  // A sub agent's request replaced the conversation's counts, and the next one
+  // of its own then showed all of them as new.
+  it("keeps sub agents beside the conversation's own counts, each value once", () => {
+    const book = createStatusBook();
+    const send = (standIns: string[], prompts: number, agent?: string, more = {}, trust = {}) => {
+      const counts = { ...none, masked: standIns.length, ...more };
+      const from = { standIns, agent };
+      book.record("s", "anthropic", counts, prompts, new Set(), trust, undefined, from);
+      return book.lookup("s", undefined)!.badge;
+    };
+    send(["a", "b"], 1);
+    expect(send(["a", "b", "c"], 2)).toBe("ITHILDIN ON · 3 masked (+1)");
+    expect(send(["a"], 1, "x")).toBe("ITHILDIN ON · 3 masked (+1) · 1 sub agent");
+    expect(send(["a", "d"], 1, "x")).toBe(
+      "ITHILDIN ON · 3 masked (+1) · 1 sub agent: 1 more masked",
+    );
+    expect(send(["d", "e"], 1, "y", { files: 1, hidden: 1 }, { untrusted: true })).toBe(
+      "ITHILDIN ON · 3 masked (+1) · 2 sub agents: 2 more masked, 1 withheld · " +
+        "\u26a0 untrusted · \u26a0 1 hidden",
+    );
+    // The report brings a value into the conversation, and it is no longer more.
+    expect(send(["a", "b", "c", "d"], 2, undefined, {}, { untrusted: true })).toBe(
+      "ITHILDIN ON · 4 masked (+2) · 2 sub agents: 1 more masked, 1 withheld · " +
+        "\u26a0 untrusted · \u26a0 1 hidden",
+    );
+    expect(send(["a", "b", "c", "d"], 3)).toBe("ITHILDIN ON · 4 masked");
+  });
+
+  it("shows a sub agent also when the proxy has not seen its conversation yet", () => {
+    const book = createStatusBook();
+    const from = { standIns: ["a"], agent: "x" };
+    book.record("s", "anthropic", { ...none, masked: 1 }, 1, new Set(), {}, undefined, from);
+    expect(book.lookup("s", undefined)?.badge).toBe(
+      "ITHILDIN ON · nothing masked · 1 req · 1 sub agent: 1 more masked",
+    );
+    book.record("s", "anthropic", { ...none, masked: 2 }, 1);
+    expect(book.lookup("s", undefined)?.badge).toBe("ITHILDIN ON · 2 masked (+2)");
+  });
+
   it("counts requests per conversation, so a quiet session still ticks", () => {
     const book = createStatusBook();
     for (let i = 0; i < 3; i++) book.record("a", "anthropic", none, 1);

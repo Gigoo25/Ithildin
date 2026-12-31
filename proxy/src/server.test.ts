@@ -269,6 +269,35 @@ describe("requests", () => {
     expect(await limits("anthropic")).toBeUndefined();
   });
 
+  it("shows a Claude sub agent beside its session's own counts", async () => {
+    const up = fakeUpstream(() => Response.json({}));
+    const handler = createHandler(DEFAULT_ROUTES, up.fetch);
+    const send = (content: string, system?: unknown) => {
+      const messages = [
+        { role: "user", content },
+        { role: "assistant", content: "ok" },
+        { role: "user", content: "go on" },
+      ];
+      const headers = { "x-claude-code-session-id": "session-1" };
+      return handler(post("anthropic/v1/messages", { system, messages }, headers));
+    };
+    const badge = async () => {
+      const url = "http://127.0.0.1/health?route=anthropic&session=session-1";
+      return ((await (await handler(new Request(url))).json()) as { badge: string }).badge;
+    };
+    await send("mail jane.roe@corp-mail.net and joe.doe@corp-mail.net");
+    const own = await badge();
+    expect(own).toMatch(/^ITHILDIN ON · \d+ masked \(\+\d+\)$/);
+    const marked = [
+      { type: "text", text: "x-anthropic-billing-header: cc_version=2.1; cc_is_subagent=true;" },
+    ];
+    await send("mail jane.roe@corp-mail.net", marked);
+    expect(await badge()).toBe(`${own} · 1 sub agent`);
+    await send("mail ann.poe@corp-mail.net", marked);
+    expect(await badge()).toMatch(/ · 2 sub agents: \d+ more masked$/);
+    expect(await badge()).toStartWith(own);
+  });
+
   it("shows the latest prompt's allow tags on the badge, and upstream as typed", async () => {
     const up = fakeUpstream(() => Response.json({}));
     const handler = createHandler(DEFAULT_ROUTES, up.fetch);

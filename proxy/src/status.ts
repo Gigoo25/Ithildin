@@ -21,6 +21,9 @@
 //              +all, +protected, +send, +once), and +images while the
 //              session's image switch is on. This is how the user sees one
 //              landed.
+//   N sub agents: M more masked, W withheld
+//              Claude's sub agents since the latest prompt, and what they had
+//              masked that the conversation itself has not
 //   shaping off  the session opted out of context shaping; on says nothing
 //
 // Counts cover the whole conversation, since every request carries all of
@@ -32,8 +35,8 @@
 // Conversations are keyed by the agent's session id: Claude sends
 // X-Claude-Code-Session-Id, Pi's footer adds x-ithildin-session (stripped before
 // forwarding). Without one, the route's latest conversation stands in.
-// Subagents share their parent's session id, so while one runs its counts
-// show.
+// Claude's sub agents share their parent's session id, so they are told apart
+// and kept beside its counts: a sub agent's own few would replace them.
 
 import { type PlanLimits, planLimits } from "./limits.ts";
 import type { Counts } from "./redact.ts";
@@ -58,7 +61,28 @@ export interface Status extends Counts {
   badge: string;
 }
 
+// What one request masked, and the sub agent that sent it, if one did.
+export interface Sender {
+  standIns?: readonly string[];
+  agent?: string | undefined;
+}
+
+interface SubAgent {
+  standIns: readonly string[];
+  withheld: number;
+  hidden: number;
+  trust: Trust;
+}
+
 interface Entry {
+  counts: Counts;
+  tags: ReadonlySet<string>;
+  trust: Trust;
+  shaping: boolean | undefined;
+  standIns: ReadonlySet<string>;
+  // By id, those seen since the latest typed prompt.
+  agents: Map<string, SubAgent>;
+  requests: number;
   status: Status;
   prompts: number;
   total: number;
@@ -97,8 +121,9 @@ export function badgeText(
   allowed: readonly string[] = [],
   trust: Trust = {},
   shaping?: boolean,
+  agents?: string,
 ): string {
-  const withheld = counts.files + counts.lines + counts.images;
+  const withheld = withheldIn(counts);
   const added = turn > 0 ? ` (+${turn})` : "";
   const parts = [
     counts.masked > 0 && `${counts.masked} masked${added}`,
@@ -106,6 +131,7 @@ export function badgeText(
   ].filter((part) => part !== false);
   if (parts.length === 0)
     parts.push("nothing masked", ...(requests > 0 ? [`${requests} req`] : []));
+  if (agents) parts.push(agents);
   const tools = trust.unguarded ?? 0;
   if (trust.untrusted) parts.push("\u26a0 untrusted");
   if (trust.private) parts.push("\u26a0 private");
@@ -115,6 +141,38 @@ export function badgeText(
   if (shaping === false) parts.push("shaping off");
   return ["ITHILDIN ON", ...parts].join(" · ");
 }
+
+const withheldIn = (counts: Counts) => counts.files + counts.lines + counts.images;
+
+function agentsText(agents: readonly SubAgent[], known: ReadonlySet<string>): string {
+  const more = new Set(agents.flatMap((agent) => agent.standIns.filter((one) => !known.has(one))));
+  const withheld = agents.reduce((sum, agent) => sum + agent.withheld, 0);
+  const did = [more.size > 0 && `${more.size} more masked`, withheld > 0 && `${withheld} withheld`];
+  const text = did.filter(Boolean).join(", ");
+  return `${agents.length} sub agent${agents.length === 1 ? "" : "s"}${text ? `: ${text}` : ""}`;
+}
+
+function statusOf(route: string, entry: Omit<Entry, "status">): Status {
+  const { counts, total, baseline, requests, shaping } = entry;
+  const agents = [...entry.agents.values()];
+  // Compaction can shrink the total below the baseline.
+  const turn = Math.max(0, total - baseline);
+  const allowed = allowLabels(entry.tags);
+  // A warning holds for the whole session, whichever of its agents met it.
+  const all = [entry.trust, ...agents.map((agent) => agent.trust)];
+  const trust = {
+    untrusted: all.some((one) => one.untrusted),
+    private: all.some((one) => one.private),
+    unguarded: Math.max(...all.map((one) => one.unguarded ?? 0)),
+  };
+  const hidden = agents.reduce((sum, agent) => sum + agent.hidden, counts.hidden ?? 0);
+  const shown = hidden > 0 ? { ...counts, hidden } : counts;
+  const beside = agents.length > 0 ? agentsText(agents, entry.standIns) : undefined;
+  const badge = badgeText(shown, turn, requests, allowed, trust, shaping, beside);
+  return { ...shown, route, turn, requests, allowed, ...trust, shaping, badge };
+}
+
+const NOTHING: Counts = { masked: 0, files: 0, lines: 0, images: 0 };
 
 export function createStatusBook() {
   const sessions = new Map<string, Entry>();
@@ -133,35 +191,30 @@ export function createStatusBook() {
       tags: ReadonlySet<string> = new Set(),
       trust: Trust = {},
       shaping?: boolean,
+      { standIns = [], agent }: Sender = {},
     ): void {
-      const total = counts.masked + counts.files + counts.lines + counts.images;
       const key = session ?? `route:${route}`;
       const previous = sessions.get(key);
-      // A conversation first seen here counts from zero: all of it is new.
-      const baseline = !previous
-        ? 0
-        : prompts > previous.prompts
-          ? previous.total
-          : previous.baseline;
-      // Compaction can shrink the total below the baseline.
-      const turn = Math.max(0, total - baseline);
-      const requests = (previous?.status.requests ?? 0) + 1;
-      const allowed = allowLabels(tags);
-      const badge = badgeText(counts, turn, requests, allowed, trust, shaping);
-      const status = {
-        ...counts,
-        route,
-        turn,
-        requests,
-        allowed,
-        untrusted: trust.untrusted ?? false,
-        private: trust.private ?? false,
-        unguarded: trust.unguarded ?? 0,
-        shaping,
-        badge,
-      };
+      const requests = (previous?.requests ?? 0) + 1;
+      let entry: Omit<Entry, "status">;
+      if (agent) {
+        const agents = new Map(previous?.agents);
+        const hidden = counts.hidden ?? 0;
+        agents.set(agent, { standIns, withheld: withheldIn(counts), hidden, trust });
+        const unseen = { counts: NOTHING, tags, trust: {}, shaping, standIns: new Set<string>() };
+        entry = { ...unseen, prompts: 0, total: 0, baseline: 0, ...previous, agents, requests };
+      } else {
+        const total = counts.masked + withheldIn(counts);
+        const isNewPrompt = prompts > (previous?.prompts ?? 0);
+        // A conversation first seen here counts from zero: all of it is new.
+        const baseline = !previous ? 0 : isNewPrompt ? previous.total : previous.baseline;
+        const agents = isNewPrompt || !previous ? new Map<string, SubAgent>() : previous.agents;
+        const own = { counts, tags, trust, shaping, standIns: new Set(standIns), agents };
+        entry = { ...own, requests, prompts, total, baseline };
+      }
+      const status = statusOf(route, entry);
       sessions.delete(key);
-      sessions.set(key, { status, prompts, total, baseline });
+      sessions.set(key, { ...entry, status });
       if (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value!);
       routes.set(route, status);
     },

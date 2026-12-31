@@ -1644,12 +1644,17 @@ function recordScan(
 ): number | undefined {
   const { counts, prompts, tags, label, unguarded } = scanned;
   const trust = { ...label, unguarded: unguarded.length };
-  if (counts)
-    stores.book.record(context.sender, context.route, counts, prompts, tags, trust, shaping);
-  let fresh = 0;
   const standIns = scanned.activity.flatMap((event) =>
     event.type === "masked" ? [event.standIn] : [],
   );
+  // A Pi sub agent has a session id, and so a badge, of its own.
+  const agent = context.sender === context.session ? context.agent?.id : undefined;
+  if (counts)
+    stores.book.record(context.sender, context.route, counts, prompts, tags, trust, shaping, {
+      standIns,
+      agent,
+    });
+  let fresh = 0;
   for (const event of scanned.activity)
     if (stores.events.record(context, event, scanned.body, standIns)) fresh++;
   stores.events.request(context, scanned.scanMs, fresh, shaped);

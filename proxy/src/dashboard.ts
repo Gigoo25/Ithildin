@@ -318,19 +318,30 @@ export const DASHBOARD_HTML = `<!doctype html>
 
   /* A sub agent's conversation, inside the one that started it. */
   .sub {
-    margin: 6px 0 10px 18px; border-left: 3px solid var(--swapped); border-radius: 0 6px 6px 0;
-    background: var(--soft); scroll-margin-top: 40px;
+    --tint: color-mix(in srgb, var(--swapped) 7%, var(--panel));
+    --band: color-mix(in srgb, var(--swapped) 18%, var(--panel));
+    margin: 18px 0 22px 28px; border: 1px solid var(--swapped); border-left-width: 4px;
+    border-radius: 8px; background: var(--tint); scroll-margin-top: 48px;
   }
+  /* Stays in view under the turn's head, so a long one still says whose it is. */
   .sub > summary {
-    display: flex; align-items: baseline; gap: 10px; padding: 5px 10px; font-size: 12.5px;
+    position: sticky; top: 40px; display: flex; align-items: baseline; gap: 10px;
+    padding: 7px 12px; border-radius: 6px; background: var(--band); font-size: 13px;
   }
   .sub_tag { flex: none; color: var(--swapped); font: 600 11px var(--mono); }
-  .sub_name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub_name {
+    min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
   .sub_model, .sub_time { flex: none; color: var(--dim); font-size: 11.5px; }
   .sub_time { margin-left: auto; }
-  .sub_body { padding: 0 10px; }
-  /* The outer turn's head is the one that stays in view. */
+  .sub_body { padding: 0 16px; font-size: 14px; }
+  .sub_body::after {
+    content: 'End of sub agent'; display: block; padding: 8px 0 10px;
+    color: var(--swapped); font: 600 11px var(--mono);
+  }
   .sub .turn_head { position: static; background: none; }
+  .sub .step.prompt { background: var(--band); border-left-color: var(--swapped); }
+  .sub .step.prompt > .glyph, .sub .step.reply > .glyph { color: var(--swapped); }
   .others > .glyph { display: block; margin: 14px 0 4px; }
 
   /* A reply's markdown. */
@@ -1652,7 +1663,7 @@ function replySteps({ parts, done }, at, wants, needle, placed = new Map()) {
   const nodes = parts.map((part, nth) => {
     const writing = !done && nth === parts.length - 1;
     let shown;
-    if (part.kind === 'text') shown = said('reply', 'Agent', part.text, wants, needle);
+    if (part.kind === 'text') shown = said('reply', keyPrefix ? 'Sub agent' : 'Agent', part.text, wants, needle);
     else if (part.kind === 'thinking') {
       shown = fold('meta', writing ? 'Thinking \\u00b7 live' : thinkingHead(part.text), part.text,
         wants, needle, 'agent');
@@ -2180,9 +2191,9 @@ function conversation(items, marks, needle, leaks, place) {
       const tag = WRAPPED.exec(item.text);
       if (tag) put(item, fold('meta', wrapped(tag[1], item.text), item.text, plain, needle,
         speaker(tag[1])));
-      else put(item, said('prompt', 'You', item.text, plain, needle));
+      else put(item, said('prompt', keyPrefix ? 'Main chat asked' : 'You', item.text, plain, needle));
     } else if (item.kind === 'assistant') {
-      put(item, said('reply', 'Agent', item.text, model, needle));
+      put(item, said('reply', keyPrefix ? 'Sub agent' : 'Agent', item.text, model, needle));
     } else if (item.kind === 'thinking') {
       put(item, fold('meta', thinkingHead(item.text), item.text, plain, needle, 'agent'));
     } else if (item.kind === 'live') {

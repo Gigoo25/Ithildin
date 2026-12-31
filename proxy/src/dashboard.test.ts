@@ -1779,6 +1779,13 @@ describe("sub agents in the conversation", () => {
     await page.toggle(page.block("Read"), true);
     expect(page.block("Read").textContent).toContain("two of them");
     expect([page.asks(2), page.asks(3)]).toEqual([1, 0]);
+    // Its messages do not read as the reader's, nor as the main agent's.
+    const glyphs = page.block("Read").querySelectorAll(".glyph");
+    const names = [...glyphs].map((glyph) => glyph.textContent);
+    expect(names).toContain("Main chat asked");
+    expect(names).toContain("Sub agent");
+    expect(names).not.toContain("You");
+    expect(names).not.toContain("Agent");
     // Its turn shut by the reader, the conversation's own left as they were.
     const inner = page.block("Read").querySelector("details.turn")!;
     await page.toggle(inner, false);
