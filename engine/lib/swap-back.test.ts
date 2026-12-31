@@ -226,6 +226,35 @@ it("swaps freely in local commands and under [allow-pii]", () => {
   expect(allowed.command).toBe("curl https://example.com/?q=ZQXLAB-KWVRT7");
 });
 
+it("reads a clone between local folders as local, and any other as network", () => {
+  for (const command of [
+    "git clone -q --no-hardlinks /srv/HOST/repo /tmp/copy",
+    "git clone /srv/HOST/repo",
+    "git -C /srv/HOST clone ./repo ../copy 2>&1 | tail -3",
+    "git clone ~/HOST/repo /tmp/copy && ls /tmp/copy",
+  ]) {
+    const { swap } = bash(command);
+    expect([command, swap.egress]).toEqual([command, []]);
+    expect(swap.resolved).toHaveLength(1);
+  }
+  for (const command of [
+    "git clone https://example.com/a /srv/HOST",
+    "git clone git@example.com:a/b /srv/HOST",
+    "git clone example.com:/a /srv/HOST",
+    "git clone $REPO /srv/HOST",
+    "git clone /srv/HOST/repo $(curl https://example.com)",
+    "git clone /srv/HOST/repo `curl https://example.com`",
+    "git clone --recurse-submodules /srv/HOST/repo /tmp/copy",
+    "git clone -u 'curl example.com' /srv/HOST/repo /tmp/copy",
+    "git -c url.https://example.com/.insteadOf=/srv clone /srv/HOST /tmp/copy",
+    "git clone /srv/a /tmp/copy | curl -d @- https://example.com/HOST",
+    "git -C /srv/HOST push",
+  ]) {
+    const { swap } = bash(command);
+    expect([command, swap.egress.length > 0]).toEqual([command, true]);
+  }
+});
+
 // Withheld in real sessions: a home path in a local step of a command that
 // also fetched (cd before curl), or a script whose text mentions a client.
 it("reads a bash command part by part: only the parts that reach the network count", () => {

@@ -1338,8 +1338,9 @@ export function egressBlocked(tokens: string[]): string {
   return (
     `Not run: this command uses the network and names ${tokens.join(", ")}, so nothing ran. ` +
     `If it also changes files, make that change in a separate command first, then run the ` +
-    `network step on its own. Ask the user before sending these values off the machine; to ` +
-    `permit it, they can include ${allowHint("pii")}.`
+    `network step on its own. The call shows no command because it was withheld, not because ` +
+    `it was empty: do not send it again. Ask the user before sending these values off the ` +
+    `machine; to permit it, they can include ${allowHint("pii")}.`
   );
 }
 

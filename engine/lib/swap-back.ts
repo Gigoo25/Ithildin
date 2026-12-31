@@ -79,6 +79,16 @@ function gitReachesRemote(args: string[]): boolean {
   }
   return false;
 }
+// A clone from one folder to another here sends nothing, yet was withheld for
+// naming a home path. Only bare paths and these options pass: a setting (-c), a
+// submodule, a variable or $(…) could still reach a remote, and a colon or an @
+// could name a host.
+const LOCAL_PATH = String.raw`(?:~|\.{1,2})?/[\w./+~-]*`;
+const LOCAL_CLONE = new RegExp(
+  String.raw`^(?:\s+-C\s+${LOCAL_PATH})?\s+clone` +
+    String.raw`(?:\s+(?:-[qlsn]|--(?:quiet|local|no-hardlinks|shared|no-checkout|bare|mirror)))*` +
+    String.raw`\s+${LOCAL_PATH}(?:\s+${LOCAL_PATH})?(?:\s+2>)?\s*$`,
+);
 const HOST_ARG_CLIENTS = new Set([
   "nc",
   "ncat",
@@ -295,6 +305,8 @@ function clientCalls(command: string): ClientCall[] {
     if (i === undefined) continue;
     const { text: client, start } = words[i]!;
     const program = clientName(client);
+    if (program === "git" && LOCAL_CLONE.test(text.slice(start - segment.index + client.length)))
+      continue;
     // Quoted settings are one word: `git -c http.extraHeader='A: b' push`.
     const args =
       maskShell(text.slice(start - segment.index + client.length), true).match(/\S+/g) ?? [];
