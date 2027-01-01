@@ -77,3 +77,52 @@ growing (2026-10-20); `anthropic/v1/messages` is untested.
 
 `proxy/sim/repros/chat-5013.json` passes on HEAD; commit it so
 `repros.test.ts` keeps it fixed, or delete it.
+
+## Kinds the engine still lets through
+
+Found on `f1f82ef` with a throwaway probe (226 kinds and layouts, three
+made-up values each): 16 of 114 secret kinds and 55 of 112 personal kinds got
+through. The probe is not in the repo. The names below are its labels, so
+write a failing test for the exact layout before adding a rule. Nothing in the
+README calls any of these deliberate.
+
+Secrets, the ones to do first:
+
+- Passwords: Dutch and German labels, XML, a table column, `.pgpass`,
+  `htpasswd`, a PIN, a passphrase, a LUKS passphrase, and
+  `password = connect("…")`.
+- Recovery: seed phrases and recovery codes.
+- Keys: Discord bot, New Relic, Airtable.
+- URLs: AWS presigned links and OAuth callbacks.
+
+Personal:
+
+- National and tax IDs: BSN, PESEL, NHS, Aadhaar, TFN, AHV, personnummer, EIN.
+- Documents and numbers: passport, driving licence, plate, VIN, medical record,
+  insurance, CVV, IMEI, ICCID, device serial, disk UUID, Bitcoin address.
+- Contact: Dutch mobile, UK and Australian phones, Dutch postcode, obfuscated
+  and percent-encoded emails, a name in a sign-off, a birth date in prose or
+  Dutch. Canadian and Australian addresses are masked only in part, lowercase
+  European ones not at all.
+- Accounts: GitHub, LinkedIn and Twitter links, git remotes.
+- Machine: the user in `ls`, `ps`, `sudo`, `/run/user` and passwd lines, the
+  host in `uname`, journal and ssh config lines, some public IPv4 layouts,
+  Cisco-style MACs, ssh fingerprints. Also role host names such as `nas` in a
+  prompt, and Wi-Fi names that are common words or one plain word mid-line.
+- Cloud: RDS, ECR, Azure vault and blob, GCP project, Atlassian and Slack hosts.
+
+Two kinds are masked but do not come back exactly: link-local IPv6 and `nmcli`.
+
+Decide first: IDs, plates and serials look like ordinary numbers, so mask them
+only next to a label. Social handles and cloud hosts are often public, so they
+may need a switch. Masked though harmless today: a private IP in prose
+(`version <ip> released`) and `API_KEY=changeme`.
+
+## Slow spots left after f1f82ef
+
+- `sim.test.ts`, "shaped requests are pure, valid and stepped": the anthropic
+  case takes about 6 s of CPU against a 5 s limit, and all four time out on a
+  busy machine. The commit before did the same. Fewer rounds or a longer limit
+  would fix it.
+- A request with a 1.77 MB log takes 3.5 s of CPU, 7 to 8 s on a busy machine:
+  `bun proxy/sim/hammer.ts --seeds 1 --from 5008 --requests 62`.
