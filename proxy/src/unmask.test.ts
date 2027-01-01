@@ -152,7 +152,8 @@ describe("session state across a restart", () => {
     const quiet = typed("go on");
     expect(shapingSwitch("anthropic", quiet, "s-loaded").on).toBe(false);
     expect(shapingSwitch("anthropic", quiet, "s-bad").on).toBeUndefined();
-    expect([...requestAllowTags("anthropic", { messages: [] }, "s-loaded")]).toEqual(["pii"]);
+    const summary = typed("<conversation>\nhi\n</conversation>");
+    expect([...requestAllowTags("anthropic", summary, "s-loaded")]).toEqual(["pii"]);
     writeFileSync(sessionsFile(), "{not json");
     expect(() => initEngine()).not.toThrow();
   });

@@ -547,7 +547,10 @@ through the next call refused for the same reason, once, so an agent that
 cannot repeat the command word for word does not need a fresh id each try.
 
 Only text you type counts: a tag inside an attached file, a code fence or a
-summary the agent wrote does nothing. Tags also need a client that names its
+summary the agent wrote does nothing. Nor does one in the brief an agent
+writes for a sub-agent, unless you hold that grant yourself at the time. After
+compaction a one-time tag has to be typed again, while a session grant carries
+on. Tags also need a client that names its
 session (Claude Code, opencode, Codex, Pi with the footer extension and an
 `x-ithildin-session` header in `models.json`); from any other client the
 proxy masks everything.

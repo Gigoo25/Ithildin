@@ -61,6 +61,7 @@ import {
 } from "./titles.ts";
 import { AGENT, GUESS, SessionNames, USER } from "./sessions.ts";
 import { createStatusBook } from "./status.ts";
+import { noteParent } from "./subagent.ts";
 import { PrefixWatch, threadOf } from "./prefix.ts";
 import { allowAllWarning, coldWarning, Warmth } from "./warnings.ts";
 import { answerMcp, offeredTool, Originals, outputId } from "./retrieve.ts";
@@ -862,6 +863,7 @@ async function forward(
   const { book, events, kept, names } = stores;
   const { fetchUpstream, redact } = deps;
   const session = sessionOf(request);
+  if (session?.parent) noteParent(session.id, session.parent);
   const headers = forwardedHeaders(request);
 
   const scanned = await scanRequest(request, format, redact, session?.id ?? null, route.allow);
@@ -1301,6 +1303,8 @@ export function createHandler(
     if (own === "marks") return marks(request, kept);
     if (own === "dashboard" || own === "activity" || own === "requests" || own === "request")
       return dashboard(own, url, { events, kept, names });
+    const page = pageRefusal(request, url);
+    if (page) return page;
     if (gated && !proof?.ok) return refuseUnproven(proof);
     const match = /^\/([^/]+)(\/.*)?$/.exec(url.pathname);
     const route = match ? routes[match[1]!] : undefined;
@@ -1353,6 +1357,24 @@ function ownRefusal(own: string, request: Request, url: URL): Response | undefin
   const allowed = own === "mcp" || own === "marks" ? ["POST"] : ["GET", "HEAD"];
   if (allowed.includes(request.method)) return undefined;
   return errorReply(405, `${request.method} not allowed`, { allow: allowed.join(", ") });
+}
+
+// A web page must not reach a model route: the reply holds the real value of
+// every stand-in the page thought to name. A host that is not this machine's is
+// a page whose own name was pointed here (DNS rebinding); an origin is a page on
+// another site. A local page (a chat UI on another port) and an editor's own
+// scheme may; agents send no origin.
+function pageRefusal(request: Request, url: URL): Response | undefined {
+  const origin = request.headers.get("origin");
+  if (LOCAL_HOSTS.has(url.hostname) && (origin === null || localOrigin(origin))) return undefined;
+  return refuse(403, "model routes answer only programs and pages of this machine");
+}
+
+// "null" is a sandboxed frame or a file, which any site can make.
+function localOrigin(origin: string): boolean {
+  if (!URL.canParse(origin)) return false;
+  const { protocol, hostname } = new URL(origin);
+  return !/^https?:$/.test(protocol) || LOCAL_HOSTS.has(hostname);
 }
 
 // One line in the journal: what was asked, what came back, what it cost, and

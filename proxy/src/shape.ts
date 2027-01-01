@@ -43,6 +43,7 @@ import { shapedGemini } from "./gemini.ts";
 import { markBoundaries } from "./mark.ts";
 import { cachePrices } from "./prices.ts";
 import { asksForSummary, type Format } from "./redact.ts";
+import { forkedAt, isSubagent } from "./subagent.ts";
 
 // Ported from Pi's output-shaping extension (mask.ts), which could only shape
 // Pi's own message objects. The traversal is rewritten per wire format; the
@@ -351,12 +352,12 @@ function pays(items: Sized[], step: Step, price: Price): boolean {
   return !changed || gain * read * horizon >= suffix * (write - read);
 }
 
-// A Claude Code subagent, by the billing header it puts first in its system
-// prompt. A subagent lives minutes and stepped as soon as it was long enough,
-// and every one of its steps rewrote it whole: on 2026-10-10 a session's
-// subagents took 36 steps that wrote 1.29M tokens, as much as its main thread's
-// 29, for nothing read back (CACHING.md). The header is the same on every
-// request of the conversation, so holding the cutoff at zero never moves it.
+// A Claude Code subagent (isSubagent in subagent.ts) keeps the cutoff at zero. It
+// lives minutes and stepped as soon as it was long enough, and every one of its
+// steps rewrote it whole: on 2026-10-10 a session's subagents took 36 steps that
+// wrote 1.29M tokens, as much as its main thread's 29, for nothing read back
+// (CACHING.md). Its header is the same on every request of the conversation, so
+// holding the cutoff at zero never moves it.
 //
 // A fork is a subagent too, but it starts from its parent's whole history,
 // so held at zero it went out raw while the parent's cached copy was shaped:
@@ -364,25 +365,7 @@ function pays(items: Sized[], step: Step, price: Price): boolean {
 // session. So a fork keeps the cutoff its parent had where it forked, the
 // same on every request it makes: shaped as the parent was, it reads that
 // history back from the parent's entries.
-export function isSubagent(format: Format, body: Record<string, unknown>): boolean {
-  if (format !== "anthropic" || !Array.isArray(body.system)) return false;
-  const text = record(body.system[0])?.text;
-  return typeof text === "string" && text.includes("cc_is_subagent=true");
-}
-
-// Where a Claude Code fork's own conversation starts: the user turn that tells
-// it it is a fork, after the history it inherited. -1 when there is none.
-export function forkedAt(list: unknown[]): number {
-  return list.findIndex((item) => {
-    const entry = record(item);
-    if (entry?.role !== "user" || !Array.isArray(entry.content)) return false;
-    return entry.content.some((block) => {
-      const text = record(block)?.text;
-      return typeof text === "string" && text.startsWith("<fork-boilerplate>");
-    });
-  });
-}
-
+//
 // The cutoff, and the cutoff as the request before this one had it: the one
 // decided just before the newest assistant turn, where that request ended. A
 // request asking for a summary keeps the previous cutoff: it is the request
@@ -913,7 +896,12 @@ function stepOf(turn: number): number {
   return turn === 0 ? 0 : Math.ceil(turn / MASK_STEP_TURNS) - 1;
 }
 
-const NOTE = /^\s*<([a-z][\w-]*)>([\s\S]*)<\/\1>\s*$/;
+// Only tags a harness writes: of two pasted `<config>` blocks, the first was
+// taken for an old note and dropped.
+const NOTE = new RegExp(
+  String.raw`^\s*<(system-reminder|task-notification|total_tokens|new-diagnostics|` +
+    String.raw`environment_context|user_instructions)>([\s\S]*)</\1>\s*$`,
+);
 
 // A note's kind: its tag and first line, numbers aside, so the tokens-left
 // count from turn 3 and turn 30 are one kind. A Responses text block is

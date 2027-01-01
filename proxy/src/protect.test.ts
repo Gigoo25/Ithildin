@@ -87,6 +87,146 @@ describe("guard notices", () => {
   });
 });
 
+describe("what a command writes", () => {
+  const blocked = (command: string, cwd = repo) =>
+    protectedChange("Bash", { command }, cwd) !== undefined;
+  const all = (commands: string[], result: boolean, cwd = repo) =>
+    expect(commands.filter((command) => blocked(command, cwd) !== result)).toEqual([]);
+
+  it("blocks programs that read until an argument makes them write", () => {
+    all(
+      [
+        "sort -o .git/config notes",
+        "sort -uo .git/config notes",
+        "sort -uo.git/config notes",
+        "sort --output=.git/config notes",
+        "yq -i .a=1 ~/.claude/settings.json",
+        "tree -o .git/config",
+        "find . -maxdepth 1 -fls .git/config",
+        "git diff --output=.git/config",
+        "xxd -r dump .git/index",
+        "uniq notes .git/config",
+        "sed -n 'w .git/config' notes",
+        "sed 's/how are/x/w .git/config' notes",
+        "gcc -o.git/config a.c",
+        "wget --output-document=.git/config https://example.com/",
+      ],
+      true,
+    );
+  });
+
+  it("lets the same programs read", () => {
+    all(
+      [
+        "sort .git/config",
+        "yq -o json .a ~/.claude/settings.json",
+        "tree -a .git",
+        "git diff --stat -- .git/config",
+        "xxd -s 4 -l 16 .git/index 2>/dev/null",
+        "uniq -f 1 .git/config",
+        "sed -n 's/a/b/p' .git/config",
+        "sed 's/how are/x/' .git/config",
+        "git --git-dir=.git commit -m x",
+        "tar --exclude=.git -czf /tmp/src.tgz .",
+      ],
+      false,
+    );
+  });
+
+  it("follows one cd after another", () => {
+    all(
+      [
+        "cd .config && cd ithildin && rm config.json",
+        "cd .config; (cd /tmp; ls); cd ithildin; rm config.json",
+        "cd -P .config && cd ./ithildin && rm config.json",
+        "git -C .config -C ithildin status; cd .config/ithildin; rm config.json",
+      ],
+      true,
+      home,
+    );
+    all(["cd && rm .claude/settings.json", "cd /tmp; cd; rm .claude/settings.json"], true);
+    all(["cd src && cd .. && rm app.ts"], false);
+  });
+
+  it("reads a copy's sources and a sourced script, and blocks where a copy goes", () => {
+    all(
+      [
+        "cp ~/.claude/settings.json /tmp/backup.json",
+        "cp .git/config /tmp/config.bak",
+        "install -m 644 ~/.claude/settings.json /tmp/backup.json",
+        "source .git/env",
+        ". ~/.config/ithildin/env",
+        "tar --exclude .git -czf /tmp/src.tgz .",
+        "tar --exclude '.git' --exclude .git -czf /tmp/src.tgz .",
+      ],
+      false,
+    );
+    all(
+      [
+        "cp /tmp/x .git/config",
+        "cp /tmp/settings.json ~/.claude/",
+        "cp -t ~/.claude /tmp/settings.json",
+        "cp -rt ~/.claude /tmp/settings.json",
+        "cp --target-directory=.git /tmp/x",
+        "install -m 644 /tmp/x ~/.claude/settings.json",
+        "install /tmp/x ~/.claude/settings.json -m 644",
+        "ln -sf /tmp/settings.json ~/.claude/",
+        "mv /tmp/settings.json ~/.claude/",
+        // A hard link is a second way in.
+        "cp -l ~/.claude/settings.json /tmp/s.json",
+        "cp /tmp/a /tmp/b > .git/config",
+        "tar --exclude x>.git/config -czf /tmp/src.tgz src",
+      ],
+      true,
+    );
+  });
+
+  it("lets a dry run through, only where git reads one", () => {
+    all(
+      [
+        "git clean -nfd",
+        "git clean -fd --dry-run",
+        "git push --force --dry-run",
+        "git push -fn origin main",
+        "git reflog expire --dry-run --all",
+      ],
+      false,
+    );
+    all(
+      [
+        "git clean -fd -e -n",
+        "git clean -xfe -n",
+        "git clean -fd -- -n",
+        "git push --force -o --dry-run",
+        "git push --dry-run --no-dry-run --force",
+        "git push --dry-run && git push --force",
+      ],
+      true,
+    );
+  });
+
+  it("knows git's options cut short, and the commands find runs", () => {
+    all(["git reset --har", "git push origin --del x", "find . -exec git push --force \\;"], true);
+    all(["git reset --soft HEAD~1", "git push --dry", "git push --porcelain"], false);
+  });
+
+  it("stays quick on long scripts", () => {
+    for (const command of [
+      "cd sub; rm -f x.o; ".repeat(200),
+      Array.from({ length: 100 }, (_, i) => `cd d${i}; rm -f x${i}.o`).join("; "),
+      "$(a ".repeat(25_000),
+      "f(a ".repeat(25_000),
+    ]) {
+      const start = performance.now();
+      blocked(command);
+      expect([command.slice(0, 20), performance.now() - start < 2_000]).toEqual([
+        command.slice(0, 20),
+        true,
+      ]);
+    }
+  });
+});
+
 describe("protected writes", () => {
   it("blocks edits of Ithildin, model and settings config, by any spelling", () => {
     expect(

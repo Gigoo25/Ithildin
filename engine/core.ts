@@ -1288,21 +1288,29 @@ function decodeAnsiC(word: string): string {
 
 // Brace lists (.e{n,}v, {a,.env}) expand before the command sees a name.
 // Bounded: a pathological token stops growing rather than stalling the hook.
+// In the work as well as the results: a JSON list is one {a,b} after another,
+// and each doubled the time (curl -d with 22 records took 6.6 s).
 const MAX_BRACE_WORDS = 64;
+const MAX_BRACE_WORK = 262_144;
+const BRACE_GROUP = /\{[^{},]*,[^{}]*\}/;
 function expandBraces(word: string): string[] {
-  const open = word.search(/\{[^{}]*,[^{}]*\}/);
-  if (open < 0) return [word];
-  const close = word.indexOf("}", open);
   const results: string[] = [];
-  for (const option of word.slice(open + 1, close).split(",")) {
-    for (const expanded of expandBraces(
-      `${word.slice(0, open)}${option}${word.slice(close + 1)}`,
-    )) {
-      if (results.length >= MAX_BRACE_WORDS) return results;
-      results.push(expanded);
+  const todo = [word];
+  let work = MAX_BRACE_WORK;
+  while (todo.length > 0 && results.length < MAX_BRACE_WORDS && work > 0) {
+    const next = todo.pop()!;
+    work -= next.length;
+    const group = BRACE_GROUP.exec(next);
+    if (!group) {
+      results.push(next);
+      continue;
     }
+    const before = next.slice(0, group.index);
+    const after = next.slice(group.index + group[0].length);
+    const options = group[0].slice(1, -1).split(",").slice(0, MAX_BRACE_WORDS);
+    for (const option of options.reverse()) todo.push(`${before}${option}${after}`);
   }
-  return results;
+  return results.length > 0 ? results : [word];
 }
 
 // Spellings of one shell word that could name a file. Quoting can split a

@@ -149,3 +149,100 @@ describe("a whole Responses reply", () => {
     expect(body.output[1]!.input).toBe(`+ ${EMAIL}`);
   });
 });
+
+describe("Chat tool calls with no index", () => {
+  const chunk = (call: Record<string, unknown>) =>
+    sse({ id: "c", choices: [{ index: 0, delta: { tool_calls: [call] } }] });
+  const call = (id: string | undefined, args: string) => ({
+    ...(id === undefined ? {} : { id }),
+    function: { arguments: args },
+  });
+
+  // Merged into one, two parallel calls reached the client as one garbled call.
+  it("keeps calls apart by id, and gives an unnamed delta to the latest", () => {
+    const rewriter = createRewriter("chat", new Set());
+    const out = parsed(
+      [
+        call("a", '{"file_path":'),
+        call("b", '{"file_path":'),
+        call("a", '"/tmp/a"}'),
+        call(undefined, '"/tmp/b"}'),
+      ].flatMap((delta) => rewriter.push(chunk(delta))),
+    ).concat(parsed(rewriter.flush()));
+    const calls = out.flatMap((d) => d.choices[0].delta.tool_calls as Record<string, any>[]);
+    expect(calls.map((c) => c.index)).toEqual([0, 1, 0, 1, 0, 1]);
+    expect(calls.slice(-2).map((c) => c.function.arguments)).toEqual([
+      '{"file_path":"/tmp/a"}',
+      '{"file_path":"/tmp/b"}',
+    ]);
+  });
+});
+
+describe("Responses shell and patch calls", () => {
+  const shell = (command: string) => ({
+    type: "local_shell_call",
+    id: "ls",
+    call_id: "c-ls",
+    action: { type: "exec", command: ["bash", "-lc", command], env: {} },
+  });
+  const calls = (script: string) => [
+    shell(script),
+    { type: "shell_call", call_id: "c-sh", action: { commands: ["true", script] } },
+    {
+      type: "apply_patch_call",
+      call_id: "c-ap",
+      operation: { type: "create_file", path: "/tmp/a", diff: `+${script}` },
+    },
+  ];
+
+  it("swaps them back in a whole reply", () => {
+    const body = { output: calls(`echo ${standIn}`) };
+    expect(swapResponseBody("responses", body, new Set())).toBe(3);
+    expect(body.output).toEqual(calls(`echo ${EMAIL}`));
+  });
+
+  it("swaps them back in a stream, holding what the opening item carries", () => {
+    const rewriter = createRewriter("responses", new Set());
+    for (const item of calls(`echo ${standIn}`)) {
+      const opened = rewriter.push(
+        sse({ type: "response.output_item.added", output_index: 0, item }),
+      );
+      expect(opened[0]!.data).not.toContain("echo");
+    }
+    for (const type of ["shell_call_command", "apply_patch_call_operation_diff"])
+      expect(rewriter.push(sse({ type: `response.${type}.delta`, delta: standIn }))).toEqual([]);
+    const [done] = parsed(
+      rewriter.push(sse({ type: "response.output_item.done", item: calls(`echo ${standIn}`)[0] })),
+    );
+    expect(done!.item).toEqual(shell(`echo ${EMAIL}`));
+    const [completed] = parsed(
+      rewriter.push(
+        sse({ type: "response.completed", response: { output: calls(`echo ${standIn}`) } }),
+      ),
+    );
+    expect(completed!.response.output).toEqual(calls(`echo ${EMAIL}`));
+    // The item seen at done is not counted again in the completed reply.
+    expect(rewriter.swapped).toBe(3);
+  });
+
+  it("empties a call the guard refuses, streamed or not", () => {
+    const script = "echo aGk= | tr A-Za-z N-ZA-Mn-za-m";
+    const emptied = [{ type: "exec", command: [] }, { commands: [] }];
+    const body = { output: calls(script).slice(0, 2) };
+    swapResponseBody("responses", body, new Set());
+    expect(body.output.map((item) => (item as { action: unknown }).action)).toEqual(emptied);
+    const [done] = parsed(
+      createRewriter("responses", new Set()).push(
+        sse({ type: "response.output_item.done", item: shell(script) }),
+      ),
+    );
+    expect(done!.item.action).toEqual(emptied[0]);
+    const patch = {
+      type: "apply_patch_call",
+      call_id: "c-git",
+      operation: { type: "update_file", path: `${process.cwd()}/.git/config`, diff: "+x" },
+    };
+    swapResponseBody("responses", { output: [patch] }, new Set());
+    expect(patch.operation).toEqual({ type: "update_file", path: "", diff: "" });
+  });
+});

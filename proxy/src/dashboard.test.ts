@@ -1156,6 +1156,93 @@ describe("dashboard", () => {
     expect(paired.map((item) => item.id)).toEqual(["t1", "t1"]);
   });
 
+  it("lays out a Gemini request", () => {
+    const source = /function turns[\s\S]*?\n\}/.exec(DASHBOARD_HTML)![0];
+    const turns = new Function(`${source}; return turns;`)() as (
+      body: unknown,
+    ) => Array<{ kind: string; text: string; name?: unknown; at: number; id?: string }>;
+    const brief = (body: unknown) =>
+      turns(body).map((item) => [item.kind, item.name ?? "", item.text].join("|"));
+    const request = {
+      systemInstruction: { parts: [{ text: "be brief" }] },
+      contents: [
+        { parts: [{ text: "read the notes" }, { inlineData: { mimeType: "image/png" } }] },
+        {
+          role: "model",
+          parts: [
+            { text: "hm", thought: true },
+            { text: "reading" },
+            { functionCall: { id: "c1", name: "read", args: { path: "a" } } },
+            { executableCode: { code: "1+1" } },
+            { codeExecutionResult: { output: "2" } },
+          ],
+        },
+        {
+          role: "function",
+          parts: [
+            { functionResponse: { id: "c1", name: "read", response: { content: "x" } } },
+            { file_data: { file_uri: "u" } },
+            { videoMetadata: {} },
+          ],
+        },
+      ],
+      tools: [
+        { functionDeclarations: [{ name: "read" }, { name: "write" }] },
+        { function_declarations: [{ name: "grep" }] },
+        { googleSearch: {} },
+      ],
+    };
+    const shown = [
+      "tools|4|read, write, grep, googleSearch",
+      "system||be brief",
+      "user||read the notes",
+      "media||[image/png]",
+      "thinking||hm",
+      "assistant||reading",
+      'tool_call|read|{\n "path": "a"\n}',
+      "tool_call|code|1+1",
+      "tool_result|code|2",
+      'tool_result|read|{\n "content": "x"\n}',
+      "media||[media]",
+      'other||{\n "videoMetadata": {}\n}',
+    ];
+    expect(brief(request)).toEqual(shown);
+    // A turn keeps its place in `contents`, and a call and result their id.
+    const items = turns(request).slice(1);
+    expect(items.map((item) => item.at)).toEqual([-1, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2]);
+    expect(items.flatMap((item) => (item.id ? [item.id] : []))).toEqual(["c1", "c1"]);
+    expect(brief({ system_instruction: "be brief", contents: [] })).toEqual(["system||be brief"]);
+    // Without ids, calls and results pair by name, in order.
+    const call = { functionCall: { name: "read" } };
+    const result = { functionResponse: { name: "read", response: {} } };
+    const unnamed = turns({
+      contents: [
+        { role: "model", parts: [call, call] },
+        { role: "user", parts: [result, result] },
+      ],
+    });
+    const ids = ["gemini:read#0", "gemini:read#1"];
+    expect(unnamed.map((item) => item.id)).toEqual([...ids, ...ids]);
+  });
+
+  it("places a Gemini leak on its turn, and counts its conversation as shown", () => {
+    const pick = (name: string) =>
+      new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`).exec(DASHBOARD_HTML)![0];
+    const fields = /const SHOWN_FIELDS = [\s\S]*?;/.exec(DASHBOARD_HTML)![0];
+    const picked = ["placeOf", "valueAt", "outside"].map(pick).join(" ");
+    const { placeOf, outside } = new Function(
+      `${fields} const standInsIn = () => [1]; ${picked}` + " return { placeOf, outside };",
+    )() as {
+      placeOf: (entry: unknown, body: unknown) => unknown;
+      outside: (body: unknown, wants: unknown[]) => Array<{ field: string }>;
+    };
+    const body = { contents: [{ parts: [] }, { parts: [{ text: "ACME" }] }] };
+    const leak = { type: "leaked", where: "contents[1].parts[0].text" };
+    expect(placeOf(leak, body)).toEqual({ at: 1, text: "" });
+    const request = { ...body, systemInstruction: "a", system_instruction: "b", metadata: "c" };
+    expect(outside(request, []).map((each) => each.field)).toEqual(["metadata"]);
+  });
+
   it("labels a harness block by who it came from, headed by what it holds", () => {
     const grab = (name: string) =>
       new RegExp(`function ${name}[\\s\\S]*?\\n\\}`).exec(DASHBOARD_HTML)![0];

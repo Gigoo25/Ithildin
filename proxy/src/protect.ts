@@ -150,15 +150,13 @@ function within(file: string, root: string): boolean {
 
 // The spellings a path can reach: as written, through its links, and through
 // its parent's links (a new file in a linked directory has no realpath yet).
-function spellings(filePath: string, cwd: string): string[] {
+function spellings(filePath: string, cwd: string, folder = real): string[] {
   const lexical = path.resolve(cwd, expandHome(filePath.replace(/^@/, "")));
-  const parent = real(path.dirname(lexical));
+  const parent = folder(path.dirname(lexical));
+  // Nothing in a folder that is not there has another spelling.
+  if (!parent) return [lexical];
   return [
-    ...new Set([
-      lexical,
-      canonicalPath(lexical, "/"),
-      ...(parent ? [path.join(parent, path.basename(lexical))] : []),
-    ]),
+    ...new Set([lexical, canonicalPath(lexical, "/"), path.join(parent, path.basename(lexical))]),
   ];
 }
 
@@ -168,9 +166,10 @@ function protectedPath(
   filePath: string,
   cwd: string,
   roots: ReturnType<typeof protectedRoots>,
+  folder = real,
 ): ProtectedKind | undefined {
   if (!filePath) return;
-  for (const spelling of spellings(filePath, cwd)) {
+  for (const spelling of spellings(filePath, cwd, folder)) {
     if (spelling.split("/").includes(".git")) return "git";
     if (CLAUDE_SETTINGS.test(spelling)) return "config";
     if (roots.files.includes(spelling) || roots.dirs.some((dir) => within(spelling, dir)))
@@ -185,8 +184,9 @@ function holdsProtected(
   filePath: string,
   cwd: string,
   roots: ReturnType<typeof protectedRoots>,
+  folder = real,
 ): ProtectedKind | undefined {
-  for (const spelling of spellings(filePath, cwd)) {
+  for (const spelling of spellings(filePath, cwd, folder)) {
     if (existsSync(path.join(spelling, ".git"))) return "git";
     if ([...roots.dirs, ...roots.files].some((root) => within(root, spelling))) return "config";
   }
@@ -338,6 +338,7 @@ export function commandsIn(command: string, depth = 0): Command[] {
     const [wrapped] = scripts(before, []);
     inner.push(...scripts(argv, wrapped === undefined ? before : program(wrapped)));
     if (argv[0] === "xargs") out.push({ segment: argv.join(" "), argv: xargsProgram(argv) });
+    if (argv[0] === "find") out.push(...findPrograms(argv));
   });
   return out.concat(inner.flatMap((script) => commandsIn(script, depth + 1)));
 }
@@ -449,21 +450,55 @@ export function gitArgs(argv: string[]): string[] {
 function xargsProgram(argv: string[]): string[] {
   const args = argv.slice(1);
   let i = 0;
-  while (args[i]?.startsWith("-")) i += XARGS_VALUES.has(args[i]!) ? 2 : 1;
+  // xargs running xargs runs what the last one names.
+  while (args[i]?.startsWith("-") || path.basename(args[i] ?? "") === "xargs")
+    i += XARGS_VALUES.has(args[i]!) ? 2 : 1;
   const inner = args.slice(i).map((word, j) => (j === 0 ? path.basename(word) : word));
   return inner.length ? inner : ["echo"];
+}
+
+// Programs that read unless one of their arguments matches.
+const WRITE_ARGS: Record<string, RegExp> = {
+  // In place, or sed's own `w file` command.
+  sed: /^(?:-[a-zA-Z]*i|--in-place)|(?:^|[;{}\n$\d]|\/[gpiIMme\d]*)\s*[wW] +\S/,
+  // -p and -o name a format (-pini).
+  yq: /^(?:-[^-=opfs]*i|--in-?place)/,
+  sort: /^(?:-[a-zA-Z]*o|--o)/,
+  tree: /^-[a-zA-Z]*o/,
+  find: /^-(?:delete|exec|execdir|ok|fprint|fls)/,
+  dd: /^of=/,
+};
+// Programs whose second operand is the file they write, with the options of
+// each that take a value.
+const WRITES_SECOND: Record<string, Set<string>> = {
+  xxd: new Set(["-c", "-g", "-l", "-o", "-s", "-n", "-R", "-cols", "-len", "-seek"]),
+  uniq: new Set(["-f", "-s", "-w"]),
+};
+
+// A command's operands, past its options and their values.
+function operandsOf(args: string[], values: Set<string>): string[] {
+  return args.filter(
+    (arg, i) => (arg === "-" || !arg.startsWith("-")) && !values.has(args[i - 1] ?? ""),
+  );
 }
 
 function readOnly(argv: string[], segment: string): boolean {
   if (writesRedirect(segment)) return false;
   const [name] = argv;
   if (name === undefined) return true;
-  if (name === "sed") return !argv.some((arg) => /^(?:-[a-zA-Z]*i|--in-place)/.test(arg));
-  if (name === "find") return !argv.some((arg) => /^-(?:delete|exec|execdir|ok|fprint)/.test(arg));
-  if (name === "git") return GIT_READ_ONLY.has(gitArgs(argv)[0] ?? "status");
-  // dd writes only through of=.
-  if (name === "dd") return !argv.some((arg) => arg.startsWith("of="));
+  if (name === "git")
+    return (
+      GIT_READ_ONLY.has(gitArgs(argv)[0] ?? "status") &&
+      !argv.some((arg) => /^--output(?:=|$)/.test(arg))
+    );
   if (name === "xargs") return readOnly(xargsProgram(argv), "");
+  if (Object.hasOwn(WRITE_ARGS, name)) return !argv.slice(1).some((a) => WRITE_ARGS[name]!.test(a));
+  if (Object.hasOwn(WRITES_SECOND, name)) {
+    // `2>/dev/null` is no operand.
+    const bare = segment.replace(/\d*>>?\s*\/dev\/null\b|\d*>&\d+/g, " ");
+    const args = (segment ? program(bare) : argv).slice(1);
+    return operandsOf(args, WRITES_SECOND[name]!).length < 2;
+  }
   return READ_ONLY.has(name);
 }
 
@@ -487,14 +522,41 @@ function historyFinding(argv: string[]): ProtectedFinding | undefined {
   return remedy ? { kind: "git", remedy } : { kind: "git" };
 }
 
+// The short options each of these may share a word with -n, its dry run.
+const DRY_RUN: Record<string, RegExp> = {
+  clean: /^-[dfiqxX]*n[dfiqxXn]*$/,
+  push: /^-[fqudv]*n[fqudvn]*$/,
+  reflog: /^-n$/,
+};
+// Their options that take the next word, alone or last in a cluster.
+const TAKES_WORD = /^-[a-zA-Z]*[eo]$|^--(?:e|pu|rec|rep)[\w-]*$/;
+
+// A dry run changes nothing. Only where git reads it as one: not as another
+// option's value, past `--`, or taken back.
+function dryRun(sub: string | undefined, rest: string[]): boolean {
+  if (sub === undefined || !Object.hasOwn(DRY_RUN, sub)) return false;
+  const end = rest.indexOf("--");
+  const options = end < 0 ? rest : rest.slice(0, end);
+  if (options.some((arg) => arg.startsWith("--no-d"))) return false;
+  return options.some(
+    (arg, i) =>
+      (arg === "--dry-run" || DRY_RUN[sub]!.test(arg)) && !TAKES_WORD.test(options[i - 1] ?? ""),
+  );
+}
+
 // git subcommands that throw away commits, refs or uncommitted work beyond
 // what reflog can bring back.
 function destroysHistory(argv: string[]): boolean {
   if (argv[0] !== "git") return false;
   const [sub, ...rest] = gitArgs(argv);
+  // Git takes a long option cut short (`reset --har`).
   const has = (...flags: string[]) =>
-    rest.some((arg) => flags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
+    rest.some((arg) => {
+      const given = arg.split("=", 1)[0]!;
+      return given.length > 2 && flags.some((flag) => flag.startsWith(given));
+    });
   const hasShort = (ch: string) => rest.some((arg) => /^-[a-zA-Z]+$/.test(arg) && arg.includes(ch));
+  if (dryRun(sub, rest)) return false;
   switch (sub) {
     case "reset":
       return has("--hard");
@@ -554,6 +616,18 @@ function protectedNames(roots: ReturnType<typeof protectedRoots>): string[] {
   return [...names];
 }
 
+// The commands find runs: `find . -exec curl -F f=@{} … \;` sends.
+function findPrograms(argv: string[]): Command[] {
+  return argv.flatMap((arg, i) => {
+    if (!FIND_ACTIONS.has(arg)) return [];
+    const rest = argv.slice(i + 1);
+    const end = rest.findIndex((word) => /^[;+]$/.test(word));
+    const inner = end < 0 ? rest : rest.slice(0, end);
+    if (inner.length === 0) return [];
+    return [{ segment: inner.join(" "), argv: [path.basename(inner[0]!), ...inner.slice(1)] }];
+  });
+}
+
 // find deletes, or runs something that may change what it finds.
 function findChanges(argv: string[]): boolean {
   return argv.some(
@@ -610,19 +684,92 @@ function removedPaths(
 
 // Directories the command moves into, so a relative name after `cd dir &&`
 // or `git -C dir` resolves where it will run.
-function commandDirs(command: string, cwd: string): string[] {
-  const dirs = [cwd];
-  for (const { argv } of commandsIn(command)) {
-    const target =
-      argv[0] === "cd" || argv[0] === "pushd"
-        ? argv[1]
-        : argv[0] === "git" && argv[1] === "-C"
-          ? argv[2]
-          : undefined;
-    if (target) dirs.push(path.resolve(cwd, expandHome(target)));
+// A `cd` counts from where the last one went, from before that one (it may have
+// run in a subshell) and from the start: `cd ~/.config && cd ithildin` was read
+// from the start alone, and removed a protected file.
+function commandDirs(commands: Command[], cwd: string): Set<string> {
+  const dirs = new Set([cwd]);
+  let [at, before] = [cwd, cwd];
+  for (const { argv } of commands) {
+    const [name, ...args] = argv;
+    const moves = name === "cd" || name === "pushd";
+    if (!moves && name !== "git") continue;
+    const targets = moves
+      ? [args.find((arg) => !arg.startsWith("-")) ?? (name === "cd" ? "~" : "")]
+      : gitDirs(args);
+    if (moves && args.includes("-")) {
+      [at, before] = [before, at];
+      continue;
+    }
+    const here = at;
+    for (const from of new Set([cwd, before, here])) {
+      let dir = from;
+      for (const target of targets) {
+        dir = path.resolve(dir, expandHome(target));
+        dirs.add(dir);
+      }
+      if (moves && from === here) at = dir;
+    }
+    if (moves) before = here;
   }
   return dirs;
 }
+
+// The folders of git's -C options, each counted from the one before.
+function gitDirs(args: string[]): string[] {
+  const dirs: string[] = [];
+  for (let i = 0; args[i]?.startsWith("-"); i += GIT_VAL_OPT.test(args[i]!) ? 2 : 1)
+    if (args[i] === "-C" && args[i + 1]) dirs.push(args[i + 1]!);
+  return dirs;
+}
+
+// Options of cp, install, ln and mv that take the next word.
+const COPY_VALUES = new Set(
+  "-S -m -o -g --suffix --mode --owner --group --target-directory".split(" "),
+);
+
+// Where cp, install, ln and mv put things: the destination, and each name in it
+// (`cp /tmp/.mcp.json .`). Undefined when the command is none of them.
+function copyTargets(argv: string[]): string[] | undefined {
+  const [name = "", ...args] = argv;
+  if (!["cp", "install", "ln", "mv"].includes(name)) return undefined;
+  const into = args.flatMap((arg, i) => {
+    const named = /^(?:-[^-Smogt]*t|--target-directory=?)(.*)$/s.exec(arg);
+    return named ? [named[1] || (args[i + 1] ?? "")] : [];
+  });
+  const operands = operandsOf(args, COPY_VALUES).filter((arg) => !into.includes(arg));
+  // `ln -s /tmp/.mcp.json` makes the link here.
+  if (name === "ln" && operands.length === 1) operands.push(".");
+  const to = into[0] ?? operands.pop();
+  return to ? [to, ...operands.map((from) => path.join(to, path.basename(from)))] : [];
+}
+
+// The text of a command that may name what it writes. cp and install only read
+// their sources (unless they link them), and --exclude names what is left alone.
+function writtenText(argv: string[], segment: string): string {
+  const copies =
+    (argv[0] === "cp" || argv[0] === "install") &&
+    !writesRedirect(segment) &&
+    !argv.some((arg) => /^(?:-[a-zA-Z]*[lsdD]|--(?:l|sy|d))/.test(arg));
+  if (copies) return "";
+  return segment.replace(/(^|\s)--exclude\s+(?:'[^']*'|"[^"]*"|[^\s<>"']+)(?=\s|$)/g, "$1");
+}
+
+// File names written against an option that says where output goes
+// (`--output=x`, `-ox`), or inside a sed script (`w x`).
+function gluedNames(argv: string[]): string[] {
+  return argv.slice(1).flatMap((arg) => {
+    const named =
+      /^--(?:o|out[\w-]*|dest[\w-]*|directory)=(.+)$/s.exec(arg) ??
+      /^-[a-zA-Z]*?[oPCd](.+)$/s.exec(arg);
+    const scripted =
+      argv[0] === "sed" ? [...arg.matchAll(/[wW](?= +(\S+))/g)].map((match) => match[1]!) : [];
+    return [...(named ? [named[1]!] : []), ...scripted];
+  });
+}
+
+// Words that name other files in another folder.
+const DEPENDS_ON_FOLDER = /[*?[]|\$'/;
 
 function withRemedy(kind: ProtectedKind, removing: boolean): ProtectedFinding {
   if (kind === "config") return { kind, remedy: CONFIG_REMEDY };
@@ -634,25 +781,61 @@ function bashChange(
   cwd: string,
   roots: ReturnType<typeof protectedRoots>,
 ): ProtectedFinding | undefined {
-  const dirs = commandDirs(raw, cwd);
+  const commands = commandsIn(raw);
+  const dirs = commandDirs(commands, cwd);
   let previous: string[] = [];
-  for (const { segment, argv } of commandsIn(raw)) {
+  // Each path is looked up on disk once: a long line names the same few over and
+  // over, in every folder (100 KB of `$(a ` took 13 s).
+  const known = new Map<string, ProtectedKind | undefined>();
+  const folders = new Map<string, string | undefined>();
+  const folder = (dir: string) => {
+    if (!folders.has(dir)) folders.set(dir, real(dir));
+    return folders.get(dir);
+  };
+  const kindOf = (candidate: string, dir: string) => {
+    const key = path.resolve(dir, expandHome(candidate.replace(/^@/, "")));
+    if (!known.has(key)) known.set(key, protectedPath(candidate, dir, roots, folder));
+    return known.get(key);
+  };
+  // The names in a text, read once unless they depend on the folder.
+  const namesIn = (texts: string[]) => {
+    const names = (list: string[], dir: string) =>
+      new Set(list.flatMap((text) => commandPathCandidates(text, dir)).filter(Boolean));
+    const fixed = names(
+      texts.filter((text) => !DEPENDS_ON_FOLDER.test(text)),
+      cwd,
+    );
+    const rest = texts.filter((text) => DEPENDS_ON_FOLDER.test(text));
+    return (dir: string) => (rest.length ? [...fixed, ...names(rest, dir)] : fixed);
+  };
+  const seen = new Set<string>();
+  for (const { segment, argv } of commands) {
     const upstream = previous;
     previous = argv;
     const history = historyFinding(argv);
     if (history) return history;
     if (readOnly(argv, segment) || onlyPrints(argv, raw)) continue;
+    // A sourced script is read; what it runs is not known here.
+    if ((argv[0] === "source" || argv[0] === ".") && !writesRedirect(segment)) continue;
     const removed = removedPaths(argv, upstream, roots);
+    // The same command again, in the same folders, finds the same.
+    const key = JSON.stringify([segment, removed]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const written = namesIn([
+      writtenText(argv, segment),
+      ...(copyTargets(argv) ?? []),
+      ...gluedNames(argv),
+    ]);
+    const gone = namesIn(removed);
     for (const dir of dirs) {
-      for (const candidate of commandPathCandidates(segment, dir)) {
-        const kind = protectedPath(candidate, dir, roots);
+      for (const candidate of written(dir)) {
+        const kind = kindOf(candidate, dir);
         if (kind) return withRemedy(kind, removed.length > 0);
       }
-      for (const operand of removed) {
-        for (const candidate of commandPathCandidates(operand, dir)) {
-          const kind = holdsProtected(candidate, dir, roots);
-          if (kind) return withRemedy(kind, true);
-        }
+      for (const candidate of gone(dir)) {
+        const kind = holdsProtected(candidate, dir, roots, folder);
+        if (kind) return withRemedy(kind, true);
       }
     }
   }

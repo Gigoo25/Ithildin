@@ -375,6 +375,41 @@ describe("health and routing", () => {
   });
 });
 
+describe("a web page that asks a model route", () => {
+  const ask = async (host: string, origin?: string) => {
+    const { fetch, calls } = upstream(() => Response.json({ content: [] }));
+    const response = await createHandler(
+      DEFAULT_ROUTES,
+      fetch,
+    )(
+      new Request(`http://${host}:18733/anthropic/v1/messages`, {
+        method: "POST",
+        headers: { "content-type": "text/plain", ...(origin ? { origin } : {}) },
+        body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      }),
+    );
+    return [response.status, calls.length];
+  };
+
+  it("is refused when its name was pointed at this machine", async () => {
+    expect(await ask("rebound.evil.example", "http://rebound.evil.example:18733")).toEqual([
+      403, 0,
+    ]);
+    expect(await ask("rebound.evil.example")).toEqual([403, 0]);
+  });
+
+  it("is refused from another site or a sandboxed frame", async () => {
+    for (const origin of ["https://evil.example", "null", "http://localhost.evil.example"])
+      expect(await ask("127.0.0.1", origin)).toEqual([403, 0]);
+  });
+
+  it("is answered from this machine, as agents and editors are", async () => {
+    for (const origin of [undefined, "http://localhost:3000", "vscode-webview://abc"])
+      expect(await ask("127.0.0.1", origin)).toEqual([200, 1]);
+    expect(await ask("localhost")).toEqual([200, 1]);
+  });
+});
+
 describe("the proxy's own endpoints", () => {
   const handler = () => createHandler(DEFAULT_ROUTES, upstream(() => Response.json({})).fetch);
   const error = async (response: Response) =>

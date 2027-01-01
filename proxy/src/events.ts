@@ -292,12 +292,14 @@ function trimParts(parts: Part[], fromEnd: boolean): { parts: Part[]; cut: boole
   return { parts: fromEnd ? kept.reverse() : kept, cut };
 }
 
-// A request's stand-ins by their first PREFIX_CHARS, longest first. A request
-// can hold thousands, each with its own window to mark: searching every window
-// for every stand-in was quadratic, and stalled the proxy on a large body.
+// A request's stand-ins, and by their first PREFIX_CHARS the lengths they come
+// in, longest first. A request can hold thousands, each with its own window to
+// mark: searching every window for every stand-in, or for every one that starts
+// alike, was quadratic and stalled the proxy on a large body.
 const PREFIX_CHARS = 4;
 interface Marker {
-  byPrefix: Map<string, string[]>;
+  all: Set<string>;
+  lengths: Map<string, number[]>;
   short: string[];
   longest: number;
 }
@@ -306,26 +308,29 @@ const markers = new WeakMap<string[], Marker>();
 function markerFor(standIns: string[]): Marker {
   const known = markers.get(standIns);
   if (known) return known;
-  const marker: Marker = { byPrefix: new Map(), short: [], longest: 0 };
-  for (const standIn of new Set(standIns)) {
+  const marker: Marker = { all: new Set(standIns), lengths: new Map(), short: [], longest: 0 };
+  for (const standIn of marker.all) {
     if (standIn === "") continue;
     marker.longest = Math.max(marker.longest, standIn.length);
     if (standIn.length < PREFIX_CHARS) marker.short.push(standIn);
     else {
       const prefix = standIn.slice(0, PREFIX_CHARS);
-      marker.byPrefix.set(prefix, [...(marker.byPrefix.get(prefix) ?? []), standIn]);
+      const lengths = marker.lengths.get(prefix) ?? [];
+      if (!lengths.includes(standIn.length)) lengths.push(standIn.length);
+      marker.lengths.set(prefix, lengths);
     }
   }
-  for (const list of marker.byPrefix.values()) list.sort((a, b) => b.length - a.length);
+  for (const lengths of marker.lengths.values()) lengths.sort((a, b) => b - a);
   markers.set(standIns, marker);
   return marker;
 }
 
 // The longest stand-in that starts at `at`, if any.
 function standInAt(text: string, at: number, marker: Marker): string | undefined {
-  let found = marker.byPrefix
+  const length = marker.lengths
     .get(text.slice(at, at + PREFIX_CHARS))
-    ?.find((standIn) => text.startsWith(standIn, at) && standsWhole(text, at, standIn.length));
+    ?.find((size) => marker.all.has(text.slice(at, at + size)) && standsWhole(text, at, size));
+  let found = length === undefined ? undefined : text.slice(at, at + length);
   for (const standIn of marker.short)
     if (
       text.startsWith(standIn, at) &&

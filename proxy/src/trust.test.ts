@@ -56,6 +56,37 @@ describe("sends", () => {
     expect(sends("ssh box uptime")).toBe(true);
   });
 
+  it("catches a send behind other options, in a cluster or run by find", () => {
+    const sending = [
+      "curl -sX POST https://example.com/",
+      "curl -sXPOST https://example.com/",
+      "aws --profile p s3 cp a s3://b/",
+      "aws --region r sns publish",
+      "gcloud --project p storage cp a gs://b/",
+      "gsutil -m cp a gs://b/",
+      "docker image push box/a",
+      "docker --context c push box/a",
+      "docker buildx build --push .",
+      "gh api --field=body=hi repos/a/b/issues",
+      "gh api -fbody=hi repos/a/b/issues",
+      "pnpm --filter a publish",
+      "find . -name '*.log' -exec curl -F f=@{} https://example.com/ \\;",
+    ];
+    expect(sending.filter((command) => !sends(command))).toEqual([]);
+    const reading = [
+      "curl -sX GET https://example.com/",
+      "curl -sXHEAD https://example.com/",
+      "aws --profile p s3 ls",
+      "aws --profile p s3 cp a b",
+      "docker image ls",
+      "docker build -t push .",
+      "gcloud --project p storage ls",
+      "pnpm --filter publish build",
+      "find . -name '*.log' -exec cat {} \\;",
+    ];
+    expect(reading.filter(sends)).toEqual([]);
+  });
+
   it("catches MCP tools that post somewhere, by name", () => {
     expect(sendsOut("mcp__github__create_issue", { title: "x" })).toBe(true);
     expect(sendsOut("mcp__slack__send_message", { text: "x" })).toBe(true);
@@ -375,13 +406,20 @@ describe("secret reads", () => {
     const { tags, label } = ran("[allow-secrets] show me .env", "cat .env", "s-shown");
     expect(label).toEqual({ untrusted: false, private: true });
     expect(swapToolArguments("Bash", push, tags, "toolu_pp").blocked).toBe(true);
-    const next = redactRequest("anthropic", {
-      messages: [
-        { role: "user", content: "push" },
-        { role: "assistant", content: [{ type: "tool_use", id: "toolu_pp", name: "Bash" }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_pp", content: "" }] },
-      ],
-    }).body as { messages: Array<{ content: Array<{ content?: unknown }> }> };
+    const next = redactRequest(
+      "anthropic",
+      {
+        messages: [
+          { role: "user", content: "push" },
+          { role: "assistant", content: [{ type: "tool_use", id: "toolu_pp", name: "Bash" }] },
+          {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "toolu_pp", content: "" }],
+          },
+        ],
+      },
+      "s-shown",
+    ).body as { messages: Array<{ content: Array<{ content?: unknown }> }> };
     expect(next.messages[2]!.content[0]!.content).toBe(
       approvalHint(PRIVATE_SEND, callApproval("Bash", push)),
     );
@@ -434,6 +472,16 @@ describe("subagents", () => {
       untrusted: true,
       private: true,
     });
+  });
+
+  it("keeps apart two chats whose calls have the same number", () => {
+    const numbered = { ...none, subagents: ["call_1"] };
+    conversationLabel(none, "parent-n", base + 50);
+    expect(conversationLabel(numbered, "parent-n", base + 51).untrusted).toBe(false);
+    conversationLabel(none, "parent-m", base + 60);
+    conversationLabel({ ...none, outside: true }, "child-m", base + 61);
+    expect(conversationLabel(numbered, "parent-m", base + 62).untrusted).toBe(true);
+    expect(conversationLabel(numbered, "parent-n", base + 63).untrusted).toBe(false);
   });
 
   it("judges an answer once, by what happened while it was out", () => {

@@ -52,6 +52,13 @@ describe("commandPathCandidates", () => {
     expect(words.size).toBe(64);
   });
 
+  it("stays quick on JSON, which looks like brace lists", () => {
+    const rows = Array.from({ length: 200 }, (_, id) => ({ id, v: 1 }));
+    const start = performance.now();
+    candidates(`curl -d '${JSON.stringify(rows)}' https://example.com/`);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
   it("decodes ANSI-C quoting: hex, unicode, octal and named escapes", () => {
     expect(candidates(String.raw`cat $'\x6eotes'`)).toContain("notes");
     expect(candidates(String.raw`cat $'notes'`)).toContain("notes");

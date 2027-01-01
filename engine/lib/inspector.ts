@@ -42,14 +42,24 @@ export const SYNTHETIC_ELEMENT_NAMES = [
   "bash-stderr",
   "system-reminder",
   "task-notification",
+  // What another agent sent this one. They carry attributes (who sent it).
+  "agent-message",
+  "teammate-message",
+  "cross-session-message",
 ].join("|");
 
-const SYNTHETIC_USER_ELEMENTS = new RegExp(`<(${SYNTHETIC_ELEMENT_NAMES})>[\\s\\S]*?<\\/\\1>`, "g");
+const SYNTHETIC_USER_ELEMENTS = new RegExp(
+  `<(${SYNTHETIC_ELEMENT_NAMES})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1>`,
+  "g",
+);
 
 // An opening tag with nothing closing it takes the rest of the message with it.
 // Pairs alone would have left an unclosed one — a truncated capture, or output
 // that happens to contain the tag — reading as the user speaking.
-const UNCLOSED_SYNTHETIC_ELEMENT = new RegExp(`<(?:${SYNTHETIC_ELEMENT_NAMES})>[\\s\\S]*$`, "g");
+const UNCLOSED_SYNTHETIC_ELEMENT = new RegExp(
+  `<(?:${SYNTHETIC_ELEMENT_NAMES})(?:\\s[^>]*)?>[\\s\\S]*$`,
+  "g",
+);
 
 // Text inside a fence is being quoted, not issued: a pasted log or diff that
 // happens to contain the tag is not the user asking for it.

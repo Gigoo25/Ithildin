@@ -878,7 +878,66 @@ function codeAssignment(match: RegExpMatchArray | undefined): boolean {
   return /^\s*(?:[=!]==?|&&|\|\||\?\??|[(\[])/.test(after);
 }
 
+// A key as tools print it: numbered (`cat -n`, Claude's Read), named
+// (`grep -n`), commented, quoted, or one string literal a line. The rules knew
+// only the plain, diff and arrow forms, so in every other one the marker was
+// masked and the key under it sent. A closing quote ends a line of it only
+// before another literal, or a word alone after a marker in a script goes too.
+const KEY_EOL =
+  String.raw`(?:\r?\n|(?:\\r)?\\n(?:\\\r?\n)?|(?:(?:\\r)?\\n)?["'\x60][ \t]*[+,.\\]?[ \t]*\r?\n` +
+  String.raw`(?=[^\r\n]{0,60}?["'\x60][-A-Za-z0-9+/=]))`;
+// The file name comes once and has a limit: it may end at any dash, and a long
+// run of dashes took seconds.
+const KEY_MARGIN =
+  String.raw`[ \t]*(?:[\w./-]{1,200}[:-][ \t]*)?(?:(?:[-+>#*;|\u2502"'\x60]|//|b["']|` +
+  String.raw`[\w.-]{1,80} *\||\d+(?:\u2192|\t|\\t|[:-]| +))[ \t]*){0,3}`;
+// Any other margin, a log's for one. Never past a marker or an escape: in a
+// JSON string those end the key, and the next field is not part of it.
+const KEY_LEAD = String.raw`(?:(?!-----)[^\r\n\\]){0,100}?`;
+const KEY_ANY = `(?:${KEY_MARGIN}|${KEY_LEAD})`;
+const KEY_TEXT = "[A-Za-z0-9+/=]";
+const KEY_LONG_LINE = `${KEY_LEAD}(?<!${KEY_TEXT})${KEY_TEXT}{40,}`;
+const KEY_LINE_END = String.raw`[ \t]*(?=${KEY_EOL}|["'\x60]|$)`;
+const KEY_NAME = "(?:(?:RSA|EC|DSA|PGP|OPENSSH|ENCRYPTED|SSH2 ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?";
+
 const LOCAL_RULES: Rule[] = [
+  {
+    // In place of the default one, whose body lines took few margins.
+    id: "private-key",
+    description: "PEM Private Key",
+    regex: new RegExp(
+      `-----BEGIN ${KEY_NAME}(?:-----` +
+        String.raw`(?:${KEY_EOL}${KEY_MARGIN}[A-Za-z][A-Za-z0-9-]*:[^\r\n\\]*)*` +
+        `(?:${KEY_EOL}${KEY_MARGIN}(?=${KEY_EOL}))?` +
+        `(?:${KEY_EOL}(?:${KEY_MARGIN}${KEY_TEXT}+|${KEY_LONG_LINE})${KEY_LINE_END})*` +
+        // The last line is short, so behind an unknown margin only the end
+        // marker below tells it.
+        String.raw`(?:${KEY_EOL}${KEY_LEAD}${KEY_TEXT}+[ \t]*(?=${KEY_EOL}${KEY_LEAD}-----END ))?` +
+        `(?:${KEY_EOL}${KEY_LEAD}-----END ${KEY_NAME}-----)?)?`,
+      "g",
+    ),
+    category: "secret",
+  },
+  {
+    // In place of the default one, which lacked a browser session's pair: the
+    // xoxc token and the xoxd cookie, which is URL-encoded.
+    id: "slack-token",
+    description: "Slack Token",
+    regex: new RegExp(
+      String.raw`(?:xox[abceprs]|xoxe\.xox[bp]|xapp|xwfp)-[0-9a-zA-Z-]{10,160}|` +
+        String.raw`xoxd-[0-9a-zA-Z%+/=_-]{10,400}`,
+      "g",
+    ),
+    category: "secret",
+  },
+  {
+    // In place of the default one, which wanted a space after the area code's
+    // parenthesis.
+    id: "pii-phone-us",
+    description: "US Phone Number",
+    regex: /\b(\+1[\s.-]?)?\(?\d{3}(?:\)[\s.-]?|[\s.-])\d{3}[\s.-]\d{4}\b/g,
+    category: "pii",
+  },
   {
     id: "generic-secret",
     description: "Generic API Key / Secret",
@@ -1012,9 +1071,12 @@ const LOCAL_RULES: Rule[] = [
     id: "putty-private-key",
     description: "PuTTY Private Key (.ppk)",
     regex: new RegExp(
-      String.raw`PuTTY-User-Key-File-[23]:[^\r\n]+(?:\r?\n(?:Encryption|Comment|` +
-        String.raw`Public-Lines|Private-Lines|Private-MAC|Private-Hash):[^\r\n]*|` +
-        String.raw`\r?\n[A-Za-z0-9+/=]{16,})+`,
+      String.raw`PuTTY-User-Key-File-[23]:[^\r\n\\]+(?:${KEY_EOL}${KEY_ANY}(?:Encryption|Comment|` +
+        String.raw`Public-Lines|Private-Lines|Private-MAC|Private-Hash|Key-Derivation|` +
+        String.raw`Argon2-[A-Za-z]+):[^\r\n\\]*|` +
+        `${KEY_EOL}(?:${KEY_MARGIN}${KEY_TEXT}{16,}|${KEY_LONG_LINE}|` +
+        // A block's last line may be short: the next heading tells it.
+        `${KEY_ANY}${KEY_TEXT}+(?=${KEY_EOL}${KEY_ANY}P(?:ublic|rivate)-)))+`,
       "g",
     ),
     category: "secret",
@@ -1163,8 +1225,23 @@ const LOCAL_RULES: Rule[] = [
   {
     id: "basic-auth-header",
     description: "HTTP Basic Authorization credential",
-    regex: /Authorization:\s*Basic\s+([A-Za-z0-9+/=]{8,})/gi,
+    // As a header, and as a quoted name and value in JSON or code.
+    regex: /Authorization\\*["']?\s*[:=,]\s*\\*["']?Basic\s+([A-Za-z0-9+/=]{8,})/gi,
     secretGroup: 1,
+    category: "secret",
+  },
+  {
+    // Docker's config.json and an .npmrc keep name:password as base64.
+    id: "encoded-login",
+    description: "Base64 name:password in a registry login",
+    regex: new RegExp(
+      String.raw`(?:["']auth\\*["']\s*:\s*\\*["']|\b_auth["']?\s*[:=]\s*["']?)` +
+        "([A-Za-z0-9+/]{6,}={0,2})(?![A-Za-z0-9+/=])",
+      "g",
+    ),
+    secretGroup: 1,
+    validate: (value: string) =>
+      /^[\x21-\x7e]+:[\x20-\x7e]+$/.test(Buffer.from(value, "base64").toString("latin1")),
     category: "secret",
   },
   {
@@ -1196,6 +1273,8 @@ const LOCAL_RULES: Rule[] = [
       !/^[0-9a-f]+$/i.test(value) &&
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) &&
       !/^[a-z0-9]{32}$/.test(value) &&
+      !/^[0-9a-df-np-sv-z]{32}-[a-z]/i.test(value) &&
+      !/^sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}$/.test(value) &&
       !/^(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-)/.test(value) &&
       !(
         value.includes("/") &&
@@ -1378,7 +1457,13 @@ const LOCAL_RULES: Rule[] = [
   {
     id: "pii-mac",
     description: "MAC address (device fingerprint)",
-    regex: /\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g,
+    // Not a piece of a labelled fingerprint, which is public and read as five
+    // addresses. Unlabelled, a long run may be a key in hex, so it stays.
+    regex: new RegExp(
+      String.raw`(?<!(?:fingerprint|\bsha-?\d{1,3}|\bmd5)["']?\s{0,3}[:=]\s{0,3}["']?` +
+        String.raw`(?:[0-9a-f]{2}[:-]){0,31})\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b`,
+      "gi",
+    ),
     category: "pii",
   },
   {
@@ -1858,7 +1943,9 @@ const LOCAL_RULES: Rule[] = [
       String.raw`(?<![\w.-])${CAPITALS_LONE_WORDS}(?:STREET|AVENUE|AVE|ROAD|RD|BOULEVARD|BLVD|` +
         String.raw`LANE|PARKWAY|PKWY|TERRACE|HIGHWAY|HWY|TURNPIKE|TPKE|FREEWAY|FWY|EXPRESSWAY|` +
         String.raw`EXPY|CIR)\b(?![-_])|` +
-        String.raw`(?<=^[ \t]*|["'|,\t] ?)${CAPITALS_LONE_WORDS}(?:LN|DR|CT|ST)` +
+        // The first letter before the look back: tried at each space of a long
+        // run, that took seconds.
+        String.raw`(?=[A-Z0-9])(?<=^[ \t]*|["'|,\t] ?)${CAPITALS_LONE_WORDS}(?:LN|DR|CT|ST)` +
         String.raw`(?=[ \t]*(?:\r?$|["'|,\t]))`,
       "gm",
     ),
@@ -2137,6 +2224,7 @@ const BUILTIN_PREFILTERS: Readonly<Record<string, readonly string[]>> = {
   "age-secret-key": ["AGE-SECRET-KEY-1"],
   "totp-uri": ["otpauth://"],
   "basic-auth-header": ["basic"],
+  "encoded-login": ["auth"],
   "url-basic-auth": ["://"],
   "url-scheme-password": ["://"],
   "connection-string": ["://"],
@@ -2471,7 +2559,7 @@ export function scan(
 // What ends a word though \b reads on: a newline or tab written out as an
 // escape (`\nAKIA…` was sent as it was), and the underscore, as in `_name_`
 // and `name_data`.
-const WRITTEN_BREAK = /\\+[ntr]/g;
+const WRITTEN_BREAK = /(?<!\\)\\+[ntr]/g;
 const UNDERSCORES = /_+/g;
 // One opening a word, as markdown italics do, hides a label: `_username: x_`.
 const OPENING_UNDERSCORES = /(?<![\p{L}\p{N}_])_+(?=\p{L})/gu;

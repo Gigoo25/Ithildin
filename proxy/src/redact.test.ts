@@ -135,6 +135,128 @@ describe("secret reads", () => {
   });
 });
 
+describe("inline images in less common shapes", () => {
+  const BYTES = "iVBORw0KGgoAAAANSUhEUg";
+  const DATA = `data:image/png;base64,${BYTES}`;
+  const sent = (format: "anthropic" | "chat" | "responses" | "gemini", body: object) => {
+    const out = redactRequest(format, body as Record<string, unknown>, "s-inline");
+    return [out.counts.images, JSON.stringify(out.body).includes(BYTES)];
+  };
+  const turn = (...content: unknown[]) => [{ role: "user", content }];
+
+  it("withholds them all", () => {
+    const mcp = { type: "image", data: BYTES, mimeType: "image/png" };
+    const result = { type: "tool_result", tool_use_id: "toolu_i", content: [mcp] };
+    const inline = { inline_data: { mime_type: "image/png", data: BYTES } };
+    const shot = { type: "computer_screenshot", image_url: DATA };
+    const batch = { custom_id: "a", params: { messages: turn({ ...mcp }) } };
+    expect(sent("gemini", { contents: [{ role: "user", parts: [inline] }] })).toEqual([1, false]);
+    expect(sent("chat", { messages: turn({ type: "image_url", image_url: DATA }) })).toEqual([
+      1,
+      false,
+    ]);
+    expect(sent("anthropic", { messages: turn(result) })).toEqual([1, false]);
+    expect(
+      sent("responses", { input: [{ type: "computer_call_output", call_id: "c", output: shot }] }),
+    ).toEqual([1, false]);
+    expect(sent("anthropic", { requests: [batch] })).toEqual([1, false]);
+  });
+
+  it("lets a linked image and an allowed one through", () => {
+    const linked = { type: "image_url", image_url: "https://example.com/a.png" };
+    expect(sent("chat", { messages: turn(linked) })[0]).toBe(0);
+    const asked = { type: "text", text: "[allow-images] what is this" };
+    const image = { type: "image_url", image_url: DATA };
+    expect(sent("chat", { messages: turn(asked, image) })).toEqual([0, true]);
+  });
+});
+
+// Some servers number their calls from call_0 in every turn and every chat.
+describe("call ids used more than once", () => {
+  const call = (id: string, args: string) => ({
+    role: "assistant",
+    tool_calls: [{ id, type: "function", function: { name: "bash", arguments: args } }],
+  });
+  const result = (id: string, content: string) => ({ role: "tool", tool_call_id: id, content });
+  const sent = (messages: unknown[], session?: string) =>
+    (redactRequest("chat", { messages }, session).body.messages as Array<Record<string, unknown>>)
+      .filter((message) => message.role === "tool")
+      .map((message) => message.content);
+  const ls = JSON.stringify({ command: "ls" });
+
+  it("judges each result by the call before it", () => {
+    const first = [call("call_0", ls), result("call_0", "notes.md")];
+    const second = [call("call_0", readKey), result("call_0", "key material")];
+    expect(sent([...first, ...second])).toEqual(["notes.md", WITHHELD_NOTICE]);
+    expect(sent([...second, ...first])).toEqual([WITHHELD_NOTICE, "notes.md"]);
+  });
+
+  it("withholds both results when calls of one turn share an id", () => {
+    const both = call("call_0", ls);
+    both.tool_calls.push(...call("call_0", readKey).tool_calls);
+    expect(sent([both, result("call_0", "a"), result("call_0", "key material")])).toEqual([
+      WITHHELD_NOTICE,
+      WITHHELD_NOTICE,
+    ]);
+  });
+
+  // Refused in `session`, as the reply rewriter does it.
+  const refuse = (id: string, session: string) => {
+    const { tags } = redactRequest(
+      "chat",
+      { messages: [{ role: "user", content: "go" }] },
+      session,
+    );
+    const hex = [...Buffer.from("Quillonby")].map((b) => "\\x" + b.toString(16)).join("");
+    expect(swapToolArguments("bash", { command: `printf '${hex}'` }, tags, id).blocked).toBe(true);
+  };
+
+  it("explains a refused call in its own chat only", () => {
+    aliases().standIn("pii-gazetteer-name", "Quillonby");
+    refuse("call_7", "ids-a");
+    const history = [call("call_7", "{}"), result("call_7", "missing command")];
+    expect(sent(history, "ids-a")[0]).toStartWith("Not run");
+    expect(sent(history, "ids-b")).toEqual(["missing command"]);
+    // The next turn's call_7 ran.
+    const later = [...history, call("call_7", ls), result("call_7", "notes.md")];
+    expect(sent(later, "ids-a")[1]).toBe("notes.md");
+    expect(sent(later, "ids-a")[0]).toStartWith("Not run");
+  });
+
+  it("explains a refused call with a unique id in a fork of its chat", () => {
+    refuse("call_4f9a1c2b7d", "ids-a");
+    const ran = [call("call_4f9a1c2b7d", '{"replace_all":false}'), result("call_4f9a1c2b7d", "?")];
+    expect(sent(ran, "ids-fork")[0]).toStartWith("Not run");
+  });
+
+  it("explains a refused call whose turn is no longer in the history", () => {
+    refuse("call_8", "ids-a");
+    expect(sent([result("call_8", "missing command")], "ids-a")[0]).toStartWith("Not run");
+  });
+});
+
+describe("Codex's own call types", () => {
+  const sent = (input: unknown[]) =>
+    (redactRequest("responses", { input }).body.input as Array<Record<string, unknown>>).at(-1)!;
+
+  it("withholds a secret read and keeps the output's shape", () => {
+    const action = { commands: ["ls", `cat ${KEY}`] };
+    const chunk = { stdout: "key material", stderr: "", outcome: { type: "exit", exit_code: 0 } };
+    expect(
+      sent([
+        { type: "shell_call", call_id: "s1", action },
+        { type: "shell_call_output", call_id: "s1", output: [chunk] },
+      ]).output,
+    ).toEqual([{ ...chunk, stdout: WITHHELD_NOTICE }]);
+    expect(
+      sent([
+        { type: "local_shell_call", id: "l1", action: { type: "exec", command: ["cat", KEY] } },
+        { type: "local_shell_call_output", id: "l1", output: "key material" },
+      ]).output,
+    ).toBe(WITHHELD_NOTICE);
+  });
+});
+
 describe("a call's reads, kept", () => {
   // A glob names files only once expanded, so the verdict depends on the
   // directory; it is taken the first time the call is seen and kept, which

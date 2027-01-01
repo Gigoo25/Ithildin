@@ -1092,7 +1092,7 @@ function placeOf(entry, body) {
   }
   const value = valueAt(body, entry.where || '');
   if (typeof value !== 'string') return undefined;
-  const at = /^(?:messages|input)\\[(\\d+)\\]/.exec(entry.where);
+  const at = /^(?:messages|input|contents)\\[(\\d+)\\]/.exec(entry.where);
   const place = at ? Number(at[1]) : -1;
   if (entry.start === undefined) return { at: place, text: '' };
   const text = value.slice(entry.start, entry.start + entry.length);
@@ -1663,7 +1663,8 @@ function replySteps({ parts, done }, at, wants, needle, placed = new Map()) {
   const nodes = parts.map((part, nth) => {
     const writing = !done && nth === parts.length - 1;
     let shown;
-    if (part.kind === 'text') shown = said('reply', keyPrefix ? 'Sub agent' : 'Agent', part.text, wants, needle);
+    if (part.kind === 'text')
+      shown = said('reply', keyPrefix ? 'Sub agent' : 'Agent', part.text, wants, needle);
     else if (part.kind === 'thinking') {
       shown = fold('meta', writing ? 'Thinking \\u00b7 live' : thinkingHead(part.text), part.text,
         wants, needle, 'agent');
@@ -1725,7 +1726,7 @@ function drawLive(reply, live = liveBox) {
 
 // The request's conversation in order, as plain items to lay out: who said
 // it, what kind of thing it is, and its text. Anthropic Messages, Chat
-// Completions and Responses, the formats the proxy forwards.
+// Completions, Responses and Gemini, the formats the proxy forwards.
 function turns(body) {
   const out = [];
   // Which message of the list an item came from, so the page can tell turns.
@@ -1779,6 +1780,43 @@ function turns(body) {
       }
     }
   };
+  // Gemini mostly sends no id: pair by tool name and how many came before, as
+  // gemini.ts does.
+  const seen = new Map();
+  const derived = (kind, name) => {
+    const n = seen.get(kind + name) ?? 0;
+    seen.set(kind + name, n + 1);
+    return 'gemini:' + name + '#' + n;
+  };
+  // Gemini's parts carry no type: the key a part has says what it is.
+  const parts = (who, content) => {
+    if (typeof content === 'string') return add(who, who, content);
+    if (!Array.isArray(content?.parts))
+      return content == null ? undefined : add(who, 'other', asText(content));
+    // A result's text goes by the kind the page knows for one.
+    const said = who === 'tool' ? 'tool_result' : who;
+    for (const part of content.parts) {
+      if (!part || typeof part !== 'object') continue;
+      const call = part.functionCall;
+      const result = part.functionResponse;
+      const media = part.inlineData || part.inline_data || part.fileData || part.file_data;
+      if (typeof part.text === 'string')
+        add(who, part.thought === true ? 'thinking' : said, part.text);
+      else if (call)
+        add('assistant', 'tool_call', asText(call.args ?? {}), call.name,
+          call.id ?? derived('call ', call.name));
+      else if (result)
+        add('tool', 'tool_result', asText(result.response ?? {}), result.name,
+          result.id ?? derived('result ', result.name));
+      else if (media)
+        add(who, 'media', '[' + (media.mimeType || media.mime_type || 'media') + ']');
+      else if (part.executableCode)
+        add('assistant', 'tool_call', String(part.executableCode.code ?? ''), 'code');
+      else if (part.codeExecutionResult)
+        add('tool', 'tool_result', String(part.codeExecutionResult.output ?? ''), 'code');
+      else add(who, 'other', asText(part));
+    }
+  };
   if (body.system !== undefined) blocks('system', body.system);
   if (typeof body.instructions === 'string') add('system', 'system', body.instructions);
   const list = Array.isArray(body.messages) ? body.messages
@@ -1803,9 +1841,20 @@ function turns(body) {
           call.id);
     }
   }
-  if (Array.isArray(body.tools) && body.tools.length > 0) {
-    const names = body.tools.map((tool) => tool.name || tool.function?.name || tool.type);
-    out.unshift({ who: 'tools', kind: 'tools', text: names.join(', '), name: body.tools.length });
+  parts('system', body.systemInstruction ?? body.system_instruction);
+  for (const turn of Array.isArray(body.contents) ? body.contents : []) {
+    at++;
+    if (!turn || typeof turn !== 'object') continue;
+    const role = turn.role || 'user';
+    parts(role === 'model' ? 'assistant' : role === 'function' ? 'tool' : role, turn);
+  }
+  // Gemini declares its functions in groups; a built-in tool is only a key.
+  const tools = (Array.isArray(body.tools) ? body.tools : [])
+    .flatMap((tool) => tool?.functionDeclarations || tool?.function_declarations || [tool]);
+  if (tools.length > 0) {
+    const names = tools.map((tool) =>
+      tool?.name || tool?.function?.name || tool?.type || Object.keys(tool || {})[0]);
+    out.unshift({ who: 'tools', kind: 'tools', text: names.join(', '), name: tools.length });
   }
   return out;
 }
@@ -2191,7 +2240,8 @@ function conversation(items, marks, needle, leaks, place) {
       const tag = WRAPPED.exec(item.text);
       if (tag) put(item, fold('meta', wrapped(tag[1], item.text), item.text, plain, needle,
         speaker(tag[1])));
-      else put(item, said('prompt', keyPrefix ? 'Main chat asked' : 'You', item.text, plain, needle));
+      else
+        put(item, said('prompt', keyPrefix ? 'Main chat asked' : 'You', item.text, plain, needle));
     } else if (item.kind === 'assistant') {
       put(item, said('reply', keyPrefix ? 'Sub agent' : 'Agent', item.text, model, needle));
     } else if (item.kind === 'thinking') {
@@ -2432,7 +2482,8 @@ function renderLegend(raw, beyond = []) {
 // Stand-ins in the parts of a request the conversation does not show, such as
 // the metadata an agent sends for the provider's own checks: the raw view
 // marks them, so without a note its count and the conversation's disagree.
-const SHOWN_FIELDS = ['system', 'instructions', 'messages', 'input'];
+const SHOWN_FIELDS = ['system', 'instructions', 'messages', 'input',
+  'systemInstruction', 'system_instruction', 'contents'];
 
 // \`rest\` keeps each field's text between calls on one body.
 function outside(body, wants, rest = {}) {

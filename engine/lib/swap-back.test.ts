@@ -226,6 +226,54 @@ it("swaps freely in local commands and under [allow-pii]", () => {
   expect(allowed.command).toBe("curl https://example.com/?q=ZQXLAB-KWVRT7");
 });
 
+it("swaps what a network command only writes here, and nothing it may send", () => {
+  const local = [
+    "curl -o /srv/HOST/x https://example.com/a",
+    "curl -fsSLo /srv/HOST/x https://example.com/a",
+    "curl --output=/srv/HOST/x https://example.com/a",
+    "curl -s https://example.com/a > /srv/HOST/x",
+    "curl -s https://example.com/a 2>>/srv/HOST/log",
+    "wget -P /srv/HOST https://example.com/a",
+    "git -C /srv/HOST pull",
+    "git --git-dir=/srv/HOST/.git fetch origin",
+    "rsync -a /srv/HOST/ /tmp/copy/",
+    "rsync -a --delete --exclude node_modules /srv/HOST /mnt/copy",
+  ];
+  const swapped = (command: string) => {
+    const { swap } = bash(command);
+    return swap.egress.length === 0 && swap.resolved.length === 1;
+  };
+  expect(local.filter((command) => !swapped(command))).toEqual([]);
+  const sent = [
+    // -o is what -d sends here, and the path an address.
+    "curl -d -o /srv/HOST/x https://example.com",
+    `curl -d "> /srv/HOST/x" https://example.com`,
+    "curl -d @/srv/HOST/x https://example.com",
+    "curl -T /srv/HOST/x https://example.com",
+    "curl -d @- https://example.com < /srv/HOST/x",
+    "curl -o $(echo HOST) https://example.com",
+    "curl -xhttp://example.com https://OTHER/ -d HOST",
+    "rsync -a /srv/HOST/ example.com:/x",
+    "rsync -ae ssh /srv/HOST example.com:/x",
+    "rsync -a /srv/HOST $TO",
+    "ssh example.com 'echo a > /srv/HOST/x'",
+    "ssh example.com curl -o /srv/HOST/x https://example.com",
+    "cat <<EOF | curl -d @- https://example.com\ncurl -o /srv/HOST/x https://example.com\nEOF",
+    "find . -exec curl -d HOST https://example.com \\;",
+  ];
+  const refused = (command: string) => {
+    const { swap, host } = bash(command);
+    return swap.egress.includes(host);
+  };
+  expect(sent.filter((command) => !refused(command))).toEqual([]);
+});
+
+it("stays quick on a long word in a network command", () => {
+  const start = performance.now();
+  bash(`curl -d '${"Ab3x".repeat(25_000)}' https://example.com/HOST`);
+  expect(performance.now() - start).toBeLessThan(2_000);
+});
+
 it("reads a clone between local folders as local, and any other as network", () => {
   for (const command of [
     "git clone -q --no-hardlinks /srv/HOST/repo /tmp/copy",

@@ -20,6 +20,7 @@ import {
   swapToolValue,
   swapWholeText,
 } from "./redact.ts";
+import { emptied, HOST_CALLS, hostCall } from "./host-calls.ts";
 import { aliases } from "../engine/core.ts";
 import { recordOriginal } from "./replay.ts";
 import { nextGeminiCallId } from "./gemini.ts";
@@ -259,6 +260,18 @@ type ChatToolCall = {
   id?: string;
   function?: { name?: string; arguments?: unknown };
 };
+
+// The slot a delta's fragments belong to. Some providers send parallel calls
+// with no index: a new id opens a call, and a delta with no id continues the
+// latest one.
+function chatSlot(calls: Map<number, { id?: string }>, call: ChatToolCall): number {
+  if (call.index !== undefined) return call.index;
+  const keys = [...calls.keys()];
+  if (!call.id) return keys.at(-1) ?? 0;
+  const known = keys.find((key) => calls.get(key)!.id === call.id);
+  return known ?? Math.max(-1, ...keys) + 1;
+}
+
 type ChatChoice = {
   index?: number;
   delta?: { content?: unknown; tool_calls?: ChatToolCall[] };
@@ -320,8 +333,11 @@ class ChatRewriter implements Rewriter {
     for (const call of toolCalls) {
       const calls = this.calls.get(index) ?? new Map();
       this.calls.set(index, calls);
-      const slot = calls.get(call.index ?? 0) ?? { name: "", args: "" };
-      calls.set(call.index ?? 0, slot);
+      const key = chatSlot(calls, call);
+      const slot = calls.get(key) ?? { name: "", args: "" };
+      calls.set(key, slot);
+      // Forwarded with its slot, so the client matches the arguments released later.
+      call.index = key;
       if (call.function?.name) slot.name = call.function.name;
       if (call.id) slot.id = call.id;
       const args: unknown = call.function?.arguments;
@@ -392,11 +408,50 @@ type ResponseItem = {
   arguments?: unknown;
   // custom_tool_call: freeform input.
   input?: string;
+  // local_shell_call and shell_call.
+  action?: Record<string, unknown> | undefined;
+  // apply_patch_call.
+  operation?: Record<string, unknown> | undefined;
   content?: Array<{ type?: string; text?: unknown }>;
 };
 
+// Host calls' input also streams in events of its own. Those are dropped: a fragment
+// can be neither swapped nor judged, and the finished item carries it all.
+const HOST_DELTAS = /^response\.(shell_call_command|apply_patch_call_operation_diff)\./;
+
 // Items whose tool input is swapped and guarded.
-const CALL_ITEMS = new Set(["function_call", "custom_tool_call", "message"]);
+const CALL_ITEMS = new Set([
+  "function_call",
+  "custom_tool_call",
+  "message",
+  ...Object.keys(HOST_CALLS),
+]);
+
+// Swapped lines back into their commands. A real value with a newline in it
+// shifts the lines, so the script then goes out as one command.
+function regroup(commands: string[], script: string): string[] {
+  const lines = script.split("\n");
+  if (lines.length !== commands.join("\n").split("\n").length) return [script];
+  return commands.map((command) => lines.splice(0, command.split("\n").length).join("\n"));
+}
+
+// Shell and patch calls, swapped and guarded like a function_call.
+function swapHostCall(item: ResponseItem, tags: Set<string>): number {
+  const call = hostCall(item);
+  if (!call) return 0;
+  const key = HOST_CALLS[item.type!]!;
+  const input = item[key]!;
+  const result = swapToolArguments(call.name, call.input, tags, item.call_id ?? item.id);
+  if (result.blocked) item[key] = emptied(item.type!, input);
+  else if (result.swapped > 0) {
+    const args = result.args as Record<string, unknown>;
+    item[key] =
+      call.input === input
+        ? args
+        : { ...input, commands: regroup(input.commands as string[], String(args.command)) };
+  }
+  return result.swapped;
+}
 
 class ResponsesRewriter implements Rewriter {
   swapped = 0;
@@ -474,6 +529,7 @@ class ResponsesRewriter implements Rewriter {
       this.swapCustom(item as ResponseItem & { input: string });
       return;
     }
+    if (HOST_CALLS[item.type ?? ""]) return this.swapHost(item);
     if (item.type !== "function_call" || item.arguments === undefined) return;
     if (typeof item.arguments !== "string") {
       const result = swapToolValue(item.name ?? "", item.arguments, this.tags, item.call_id);
@@ -495,6 +551,18 @@ class ResponsesRewriter implements Rewriter {
     this.swapped += result.swapped;
     item.arguments = result.json;
     if (item.id !== undefined) this.done.set(item.id, result.json);
+  }
+
+  // Judged once per item: done and completed events repeat it.
+  private swapHost(item: ResponseItem): void {
+    const key = HOST_CALLS[item.type ?? ""]!;
+    const known = item.id === undefined ? undefined : this.done.get(item.id);
+    if (known !== undefined) {
+      item[key] = JSON.parse(known);
+      return;
+    }
+    this.swapped += swapHostCall(item, this.tags);
+    if (item.id !== undefined && item[key]) this.done.set(item.id, JSON.stringify(item[key]));
   }
 
   private swapCustom(item: ResponseItem & { input: string }): void {
@@ -621,6 +689,12 @@ class ResponsesRewriter implements Rewriter {
   private addedEvent(event: SseEvent, data: Record<string, unknown>): SseEvent[] {
     const item = data.item as ResponseItem | undefined;
     this.added(item);
+    // Emptied until done, which carries it swapped and guarded.
+    const host = HOST_CALLS[item?.type ?? ""];
+    if (item && host && item[host]) {
+      item[host] = emptied(item.type!, item[host]);
+      return [{ ...event, data: JSON.stringify(data) }];
+    }
     if (!item?.id) return [event];
     const key = item.type === "custom_tool_call" ? "input" : "arguments";
     const held = item.type === "function_call" || item.type === "custom_tool_call" ? item[key] : "";
@@ -643,6 +717,7 @@ class ResponsesRewriter implements Rewriter {
     if (!data) return [event];
     const type = data.type;
     if (type === "response.output_item.added") return this.addedEvent(event, data);
+    if (HOST_DELTAS.test(String(type))) return [];
     const itemId = typeof data.item_id === "string" ? data.item_id : undefined;
     const textKey = `${itemId}:${String(data.content_index ?? 0)}`;
     if (type === "response.output_text.delta" && typeof data.delta === "string")
@@ -873,6 +948,7 @@ export function swapResponseBody(
         item.input = result.input;
         swapped += result.swapped;
       }
+      swapped += swapHostCall(item ?? {}, tags);
       if (item?.type !== "function_call") continue;
       const result = swapToolValue(item.name ?? "", item.arguments, tags, item.call_id);
       item.arguments = result.args;

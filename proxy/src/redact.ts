@@ -73,6 +73,7 @@ import {
   scan as scanRules,
 } from "../engine/lib/rules.ts";
 import { scriptCalls } from "./nested.ts";
+import { isSubagent, withEarnedTags } from "./subagent.ts";
 import { CODE_TOOL, planSwapBack, reachesNetwork } from "../engine/lib/swap-back.ts";
 import { holdsInputNote, NOTE_AS_INPUT } from "./input-note.ts";
 import { allowHint, protectedBlocked, protectedFinding, shellWrites } from "./protect.ts";
@@ -83,6 +84,8 @@ import {
   copiesData,
   exportSessionLabels,
   importSessionLabels,
+  callKey,
+  UNIQUE_ID,
   type Label,
   PRIVATE_SEND,
   readsOutside,
@@ -102,6 +105,7 @@ import {
 } from "./tools.ts";
 import { argsKey, initReplay, recordOriginal, replayOriginal, saveReplay } from "./replay.ts";
 import { geminiView, mapGeminiResults, noteGeminiCalls } from "./gemini.ts";
+import { hostCall, mapResponsesResult } from "./host-calls.ts";
 import { type HiddenAt, revealHidden } from "./hidden.ts";
 
 export type Format = "anthropic" | "chat" | "responses" | "gemini";
@@ -407,6 +411,19 @@ export function asksForSummary(list: unknown[]): boolean {
   return textBlocks(last.content).some((block) => SUMMARY_ASKED.test(block.text));
 }
 
+// A request whose one user turn is the whole conversation written out, to be
+// summarized (Pi's and opencode's own; AGENT_WRITTEN below names them).
+const TRANSCRIPT_SOURCE =
+  "Here is the conversation so far:\\s*<conversation>|<conversation>\\n|# Conversation\\n";
+const TRANSCRIPT_LATER = "\\n\\nThe following is the conversation history:\\n\\n";
+const TRANSCRIPT = new RegExp(`^\\s*(?:${TRANSCRIPT_SOURCE})|${TRANSCRIPT_LATER}`);
+
+function holdsTranscript(list: unknown[]): boolean {
+  const last = list.findLast((item) => (item as { role?: unknown } | null)?.role === "user");
+  const { content } = (last ?? {}) as { content?: unknown };
+  return textBlocks(content).some((block) => TRANSCRIPT.test(block.text));
+}
+
 // User text the user did not type: summaries and transcripts the agent
 // writes, which can quote tags (a tool's notice saying which to type). Claude
 // Code's and Pi's summaries (COMPACTION_SUMMARY_PREFIX, BRANCH_SUMMARY_PREFIX);
@@ -415,18 +432,26 @@ export function asksForSummary(list: unknown[]): boolean {
 // history:"); opencode v2's checkpoint and shell turns (to-llm-message.ts);
 // Pi's summary requests (generateSummary, generateTurnPrefixSummary,
 // generateBranchSummary), and the instructions sent after the whole
-// conversation (SUMMARY_ASKED).
+// conversation (SUMMARY_ASKED). Also what Claude Code sends as the user for a
+// hook, a background task and a skill, and Codex's own user items: the
+// instruction files, the environment, a shell command, a subagent's report
+// (contextual_user_message.rs; written from memory, not seen in real traffic).
 const AGENT_WRITTEN = new RegExp(
   "^\\s*(?:This session is being continued from a previous conversation\\b" +
     "|The conversation history before this point was compacted into the following summary:" +
     "|The following is a summary of a branch that this conversation came back from:" +
-    "|Here is the conversation so far:\\s*<conversation>" +
-    "|<conversation>\\n|# Conversation\\n" +
-    `|${SUMMARY_ASKED_SOURCE}` +
+    `|${TRANSCRIPT_SOURCE}|${SUMMARY_ASKED_SOURCE}` +
     "|<conversation-checkpoint>" +
+    "|\\S+ hook feedback:" +
+    "|\\[SYSTEM NOTIFICATION - NOT USER INPUT\\]" +
+    "|Base directory for this skill: " +
+    "|Another language model started to solve this problem\\b" +
+    "|# AGENTS\\.md instructions for " +
+    "|<(?:environment_context|user_instructions|user_shell_command|turn_aborted" +
+    "|subagent_notification|hook_prompt)\\b" +
     "|Shell command: " +
     "|Result of calling the \\S+ tool:)" +
-    "|\\n\\nThe following is the conversation history:\\n\\n",
+    `|${TRANSCRIPT_LATER}`,
 );
 
 // A file or resource the harness attaches to the prompt: the header, and
@@ -434,16 +459,36 @@ const AGENT_WRITTEN = new RegExp(
 // parts, Claude Code's @-mentioned files).
 const ATTACHED = /^\s*(?:Called the \S+ tool with the following input: |Reading MCP resource: )/;
 
+// A slash command that stands for a text (a skill, a prompt file): the block
+// after it is that text. Claude Code's own commands (/clear) open with
+// <command-name> and have none.
+const COMMAND = /^\s*<command-message>/;
+const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/;
+
+// A skill's file, which Pi puts before what the user typed and Codex sends on
+// its own. To the last closing tag: the file may hold one.
+const SKILL_FILE = /^\s*<skill[\s>](?:[\s\S]*<\/skill>|[\s\S]*$)/;
+
 // The text block of a user turn the user typed, or none: the first with text
 // left once harness wrappers and fences are stripped. Attachments, file
 // contents and MCP resources come after it, or are skipped by their header;
 // an attached file holding a tag is not the user asking for it.
-function promptBlocks(content: unknown): Array<{ type: "text"; text: string }> {
+// `ownCommand`: a slash command here is the user's, so its arguments are typed.
+function promptBlocks(content: unknown, ownCommand = true): Array<{ type: "text"; text: string }> {
   const blocks = textBlocks(content);
   for (const [i, block] of blocks.entries()) {
+    const before = i > 0 ? blocks[i - 1]!.text : "";
+    if (COMMAND.test(before)) {
+      const args = ownCommand ? COMMAND_ARGS.exec(before)?.[1]?.trim() : undefined;
+      if (args) return [{ type: "text", text: args }];
+      continue;
+    }
     if (AGENT_WRITTEN.test(block.text) || ATTACHED.test(block.text)) continue;
-    if (i > 0 && ATTACHED.test(blocks[i - 1]!.text)) continue;
-    if (userTypedText({ role: "user", content: [block] }).trim() !== "") return [block];
+    if (ATTACHED.test(before)) continue;
+    const text = block.text.replace(SKILL_FILE, "");
+    const typed = userTypedText({ role: "user", content: [{ type: "text", text }] }).trim();
+    // Again without the wrappers: a reminder can come first in the same block.
+    if (typed !== "" && !AGENT_WRITTEN.test(typed)) return [{ type: "text", text }];
   }
   return [];
 }
@@ -463,12 +508,14 @@ function typedBlocks(content: unknown): Array<{ type: "text"; text: string }> {
   const last = content.findLastIndex(
     (block) => (block as { type?: unknown } | null)?.type === "tool_result",
   );
-  return promptBlocks(content.slice(last + 1));
+  // A command beside tool results is a skill the model called, its arguments too.
+  return promptBlocks(content.slice(last + 1), last < 0);
 }
 
-// The tags each session's latest prompt carried, for its requests that hold
-// none: a summary request, whose one user turn the agent wrote, would
-// otherwise mask what the user allowed. Oldest sessions go first.
+// The tags each session's latest prompt carried, for a summary request whose
+// one user turn is the conversation written out, which would otherwise mask
+// what the user allowed, and for what a subagent may be given (userHolds).
+// Oldest sessions go first.
 const SESSION_TAGS_MAX = 256;
 const sessionTags = new Map<string, Set<string>>();
 
@@ -536,6 +583,16 @@ function typedGrants(item: unknown): Array<{ grant: string | undefined; on: bool
   }));
 }
 
+// What the user has open in a session now: the latest prompt's tags and the
+// session's grants. All that a subagent of it can be given (subagent.ts).
+function userHolds(session: string): Set<string> {
+  const held = new Set(sessionTags.get(session));
+  for (const grant of heldGrants(session)) for (const tag of GRANT_OPENS[grant]!) held.add(tag);
+  if (sessionImages.get(session)) held.add("images");
+  if (held.has("all")) for (const tag of GRANT_OPENS.all!) held.add(tag);
+  return held;
+}
+
 // The grants `session` holds now, for the journal (warnings.ts).
 export function heldGrants(session: string | undefined): ReadonlySet<string> {
   return (session && sessionGrants.get(session)) || new Set();
@@ -556,8 +613,10 @@ export function requestAllowTags(
         ? [{ role: "user", content: body.input }]
         : body.input
       : body.messages;
+  // A subagent sharing the session only reads its grants: a fork replays the
+  // history it started from, and brought back a grant the user had ended since.
   if (session && Array.isArray(list))
-    for (const grant of sessionGrantsFor(list, session))
+    for (const grant of sessionGrantsFor(isSubagent(format, body) ? [] : list, session))
       for (const tag of GRANT_OPENS[grant]!) tags.add(tag);
   // [allow-all] lifts every guard, the one on config and git history too.
   // Context shaping is not a guard: only [raw] turns it off.
@@ -595,7 +654,10 @@ function promptAllowTags(
     typed = userTypedText({ role: "user", content: blocks });
     users.push({ role: "user", content: blocks });
   }
-  if (users.length === 0) return new Set(session ? sessionTags.get(session) : undefined);
+  // A compacted history with no prompt left holds no tag either. It took over
+  // the last prompt's, until the next one masked the same turns again.
+  if (users.length === 0)
+    return new Set(session && holdsTranscript(list) ? sessionTags.get(session) : undefined);
   const tags = latestAllowTags(users);
   // Proxy-only, like [allow-images]: the latest typed prompt decides, not a
   // tool-result turn, whatever tags that carries.
@@ -608,7 +670,8 @@ function promptAllowTags(
   if (PROTECTED_TAG.test(typed)) tags.add("protected");
   if (SEND_TAG.test(typed)) tags.add("send");
   for (const match of typed.matchAll(ONCE_TAG)) tags.add(`once:${match[1]!.toLowerCase()}`);
-  if (session) rememberTags(session, tags);
+  if (session && !isSubagent(format, body))
+    rememberTags(session, IMAGE_TAG.test(typed) ? new Set([...tags, "images"]) : tags);
   return tags;
 }
 
@@ -625,7 +688,9 @@ const CONTENT_TAGS = new Set(["all", "pii", "secret"]);
 // The tags each item of the request's history is masked under, or undefined
 // when the request has no such history or comes from a client the proxy
 // cannot name (nothing it sends lifts masking). An item before any typed
-// prompt (a summary request's) takes the request's tags.
+// prompt (a compacted history's summary) takes no prompt's tags: under the
+// request's, each prompt with another tag rewrote the prefix from there. A
+// conversation written out to be summarized is all there is, and takes them.
 export function turnTags(
   format: Format,
   body: Record<string, unknown>,
@@ -640,11 +705,10 @@ export function turnTags(
   const kept = [...tags].filter((tag) => !CONTENT_TAGS.has(tag));
   for (const grant of granted) kept.push(...(GRANT_OPENS[grant] ?? []));
   const grants = session ? grantsByTurn(list, session) : undefined;
-  let prompt: Set<string> | undefined;
+  let prompt = holdsTranscript(list) ? tags : new Set<string>();
   return list.map((item, i) => {
     if (isHarnessItem(item)) return new Set(kept);
     prompt = promptTags(item) ?? prompt;
-    if (prompt === undefined) return tags;
     const out = new Set([...kept, ...prompt]);
     for (const grant of grants?.[i] ?? []) for (const tag of GRANT_OPENS[grant]!) out.add(tag);
     if (out.has("all")) for (const tag of GRANT_OPENS.all!) out.add(tag);
@@ -1108,9 +1172,11 @@ export function redactRequest(
   // Before anything is redacted: what the tools really returned.
   const read = readable(format, body);
   const strays = strayStandIns(read.format, read.body);
-  const tags = requestAllowTags(read.format, read.body, session, granted);
-  const turns = turnTags(read.format, read.body, tags, session, granted);
+  const asked = withEarnedTags(read.format, read.body, session, userHolds);
+  const tags = requestAllowTags(read.format, asked, session, granted);
+  const turns = turnTags(read.format, asked, tags, session, granted);
   requestDirs.set(tags, requestCwd(read.format, read.body));
+  if (session) requestSessions.set(tags, session);
   const seen = seenInHistory(read.format, read.body, tags, turns);
   seen.outside ||= revealed.found.length > 0;
   const label = conversationLabel(seen, session);
@@ -1210,7 +1276,7 @@ function redactWithCorpus(
       collectValues(() => maskHarness(format, images.body, tags)),
     );
     return {
-      body: explainBlocked(format, harness.result.body),
+      body: explainBlocked(format, harness.result.body, session),
       hits: harness.result.hits + images.hits,
       counts: { masked: harness.values, files: 0, lines: 0, images: images.hits },
       tags,
@@ -1219,7 +1285,7 @@ function redactWithCorpus(
   const stripped = images.body;
   const result = redactBody(format, stripped, tags, turns);
   return {
-    body: explainBlocked(format, result.body),
+    body: explainBlocked(format, result.body, session),
     hits: result.hits + images.hits,
     counts: { ...result.counts, images: images.hits },
     tags,
@@ -1241,7 +1307,7 @@ function redactWithCorpus(
 // Stand-in-shaped text seen in real input: system prompts, typed prompts and
 // tool results. The model's own turns do not count: they hold what it made up.
 const seenLiterals = new Set<string>();
-// Blocked call id -> the notice its result is replaced with. Kept, not
+// Blocked call -> the notice its result is replaced with. Kept, not
 // consumed: every later request carries the same failed result and must read
 // the same. Protected changes (protect.ts) are blocked the same way.
 const blockedCalls = new Map<string, string>();
@@ -1250,9 +1316,17 @@ const MAX_REMEMBERED = 50_000;
 const literalSources = new Set<number | bigint>();
 const literalsHash = memoHash();
 
+// The newest entry for a call id alone: /blocked and `ithildin check` know no
+// session.
+function newestBlocked(map: Map<string, string>, callId: string): string | undefined {
+  let found = map.get(callId);
+  for (const [key, value] of map) if (key.startsWith(`${callId}\0`)) found = value;
+  return found;
+}
+
 // Why a call was blocked, for `ithildin check`.
 export function blockedNotice(callId: string): string | undefined {
-  return blockedCalls.get(callId);
+  return newestBlocked(blockedCalls, callId);
 }
 
 // The arguments a blocked call was written with, for /blocked. The harness
@@ -1264,16 +1338,17 @@ const blockedInputs = new Map<string, string>();
 const BLOCKED_INPUT_MAX = 4000;
 
 export function blockedInput(callId: string): string | undefined {
-  return blockedInputs.get(callId);
+  return newestBlocked(blockedInputs, callId);
 }
 
-function rememberBlockedInput(callId: string | undefined, args: unknown): void {
-  if (!callId || !blockedCalls.has(callId)) return;
+function rememberBlockedInput(callId: string | undefined, args: unknown, tags: Set<string>): void {
+  const key = callId && callKey(callId, requestSessions.get(tags));
+  if (!key || !blockedCalls.has(key)) return;
   let text = typeof args === "string" ? args : JSON.stringify(args);
   if (text === undefined) return;
   if (text.length > BLOCKED_INPUT_MAX) text = `${text.slice(0, BLOCKED_INPUT_MAX)}…`;
   if (blockedInputs.size > MAX_REMEMBERED) blockedInputs.clear();
-  blockedInputs.set(callId, text);
+  blockedInputs.set(key, text);
 }
 
 function rememberLiterals(format: Format, body: Record<string, unknown>): void {
@@ -1289,7 +1364,8 @@ function rememberLiterals(format: Format, body: Record<string, unknown>): void {
         record.role === "assistant" ||
         record.type === "function_call" ||
         record.type === "custom_tool_call" ||
-        record.type === "reasoning"
+        record.type === "reasoning" ||
+        hostCall(record)
       )
         continue;
       real.push(record);
@@ -1344,47 +1420,40 @@ export function egressBlocked(tokens: string[]): string {
   );
 }
 
-function explainBlocked(format: Format, body: Record<string, unknown>): Record<string, unknown> {
+// What a harness holds for a refused call: nothing, in the call's shape.
+function emptyInput(input: unknown): boolean {
+  if (input === undefined || input === null || input === "") return true;
+  if (typeof input !== "object") return false;
+  return Object.entries(input).every(
+    ([key, value]) =>
+      key === "type" || value === "" || (Array.isArray(value) && value.length === 0),
+  );
+}
+
+function explainBlocked(
+  format: Format,
+  body: Record<string, unknown>,
+  session?: string | null,
+): Record<string, unknown> {
   const key = listKey(format);
   const list = body[key];
   if (!Array.isArray(list)) return body;
   if (blockedCalls.size === 0) return body;
-  let hits = 0;
-  const notice = (id: unknown): string | undefined => {
-    const text = blockedCalls.get(String(id));
-    if (text) hits++;
+  const read = readable(format, body);
+  const callsFor = callsByResult(read.format, read.body[listKey(read.format)] as unknown[]);
+  const counter = { hits: 0 };
+  const explain = (id: unknown, content: unknown, index: number): unknown => {
+    const text = blockedCalls.get(callKey(String(id), session));
+    if (text === undefined) return content;
+    // A numbered call with arguments ran: a refused call had its id before. No
+    // call at all: the history was cut, or the server keeps it.
+    const calls = UNIQUE_ID.test(String(id)) ? [] : callsFor(id, index);
+    if (!calls.every((call) => emptyInput(call.input))) return content;
+    counter.hits++;
     return text;
   };
-  if (format === "gemini") {
-    const replaced = mapGeminiResults(list, notice);
-    return hits === 0 ? body : { ...body, [key]: replaced };
-  }
-  const replaced = list.map((item) => {
-    if (!item || typeof item !== "object") return item;
-    const record = item as Record<string, unknown>;
-    if (format === "anthropic" && Array.isArray(record.content)) {
-      return {
-        ...record,
-        content: (record.content as Array<Record<string, unknown>>).map((block) => {
-          const text = block?.type === "tool_result" ? notice(block.tool_use_id) : undefined;
-          return text === undefined ? block : { ...block, content: text, is_error: true };
-        }),
-      };
-    }
-    if (format === "chat" && record.role === "tool") {
-      const text = notice(record.tool_call_id);
-      return text === undefined ? item : { ...record, content: text };
-    }
-    if (
-      format === "responses" &&
-      (record.type === "function_call_output" || record.type === "custom_tool_call_output")
-    ) {
-      const text = notice(record.call_id);
-      return text === undefined ? item : { ...record, output: text };
-    }
-    return item;
-  });
-  return hits === 0 ? body : { ...body, [key]: replaced };
+  const replaced = mapToolResults(format, list, counter, explain, { is_error: true });
+  return counter.hits === 0 ? body : { ...body, [key]: replaced };
 }
 
 // Query parameter values, scanned like body strings. API query strings are
@@ -1640,7 +1709,10 @@ function parseArgs(json: unknown): unknown {
   }
 }
 
-type ToolCall = { id: unknown; name: string; input: unknown };
+// itemId: the other id a host call's output may answer to.
+type ToolCall = { id: unknown; name: string; input: unknown; itemId?: unknown };
+// With the index of the item that holds it.
+type PlacedCall = ToolCall & { at: number };
 
 // Every tool call in a conversation, in each format's shape, with its
 // arguments parsed.
@@ -1674,26 +1746,54 @@ function toolCalls(format: Format, list: unknown[]): ToolCall[] {
         name: localToolName(String(record.name)),
         input: parseArgs(record.arguments ?? record.input),
       });
+    } else if (format === "responses") {
+      const call = hostCall(record);
+      if (call) out.push({ ...call, id: record.call_id ?? record.id, itemId: record.id });
     }
   }
   return out;
 }
 
-// Notices for the tool calls in a conversation that read something
-// protected, by call id.
-function secretCalls(
+// The calls a result at `index` may answer: those with its id in the nearest
+// item before it. Some servers number calls from call_0 again each turn, and a
+// later call is not what an earlier result came from.
+function callsByResult(
+  format: Format,
+  list: unknown[],
+): (id: unknown, index: number) => PlacedCall[] {
+  const byId = new Map<string, PlacedCall[]>();
+  list.forEach((item, at) => {
+    for (const call of toolCalls(format, [item]))
+      for (const id of new Set([String(call.id), String(call.itemId ?? call.id)])) {
+        const calls = byId.get(id);
+        if (calls) calls.push({ ...call, at });
+        else byId.set(id, [{ ...call, at }]);
+      }
+  });
+  return (id, index) => {
+    const calls = byId.get(String(id)) ?? [];
+    const nearest = calls.findLast((call) => call.at < index) ?? calls[0];
+    return calls.filter((call) => call.at === nearest?.at);
+  };
+}
+
+// The notice for a result whose call read something protected, judged with the
+// tags of the turn that made the call.
+function secretResults(
   format: Format,
   list: unknown[],
   tags: Set<string>,
   cwd: string,
   turns?: Array<Set<string>>,
-): Map<string, string> {
-  const secret = new Map<string, string>();
-  for (const { call, tags: at } of callsWithTags(format, list, tags, turns)) {
-    const notice = readsSecret(call, at, cwd);
-    if (notice) secret.set(String(call.id), notice);
-  }
-  return secret;
+): (id: unknown, index: number) => string | undefined {
+  const callsFor = callsByResult(format, list);
+  return (id, index) => {
+    for (const call of callsFor(id, index)) {
+      const notice = readsSecret(call, turns?.[call.at] ?? tags, cwd);
+      if (notice) return notice;
+    }
+    return undefined;
+  };
 }
 
 // Each tool call with the tags of the turn that made it: its result is let
@@ -1759,6 +1859,7 @@ function lastModelItem(list: unknown[]): number {
     if (!record || typeof record !== "object") continue;
     if (record.role === "assistant") return index;
     if (record.type === "function_call" || record.type === "custom_tool_call") return index;
+    if (hostCall(record)) return index;
   }
   return -1;
 }
@@ -1781,14 +1882,15 @@ function readFile(input: unknown): string | undefined {
 export function strayStandIns(format: Format, body: Record<string, unknown>): Stray[] {
   const list = format === "responses" ? body.input : body.messages;
   if (!Array.isArray(list)) return [];
-  const tail = list.slice(lastModelItem(list) + 1);
+  const start = lastModelItem(list) + 1;
+  const tail = list.slice(start);
   if (!tail.length) return [];
-  const calls = new Map(toolCalls(format, list).map((call) => [String(call.id), call]));
+  const callsFor = callsByResult(format, list);
   const strays: Stray[] = [];
   const seen = new Set<string>();
-  mapToolResults(format, tail, { hits: 0 }, (id, content) => {
-    const call = calls.get(String(id));
-    if (!call || blockedCalls.has(String(id))) return content;
+  mapToolResults(format, tail, { hits: 0 }, (id, content, index) => {
+    const call = callsFor(id, start + index).at(-1);
+    if (!call || (emptyInput(call.input) && blockedNotice(String(call.id)))) return content;
     if (!LOCAL_TOOLS.has(call.name) && !BASH_TOOLS.has(call.name)) return content;
     const file = BASH_TOOLS.has(call.name) ? undefined : readFile(call.input);
     for (const match of aliases().matches(resultText(content))) {
@@ -1809,6 +1911,8 @@ function mapToolResults(
   list: unknown[],
   counter: { hits: number },
   result: (id: unknown, content: unknown, index: number) => unknown,
+  // Set on each Anthropic result that changed.
+  mark: { is_error?: boolean } = {},
 ): unknown[] {
   if (format === "gemini")
     return mapGeminiResults(list, (id, content, index) => {
@@ -1821,23 +1925,21 @@ function mapToolResults(
     const record = item as Record<string, unknown>;
     const before = counter.hits;
     if (format === "anthropic" && Array.isArray(record.content)) {
-      const content = (record.content as Array<Record<string, unknown>>).map((block) =>
-        block?.type === "tool_result"
-          ? { ...block, content: result(block.tool_use_id, block.content, index) }
-          : block,
-      );
+      const content = (record.content as Array<Record<string, unknown>>).map((block) => {
+        if (block?.type !== "tool_result") return block;
+        const was = counter.hits;
+        const content = result(block.tool_use_id, block.content, index);
+        return counter.hits > was ? { ...block, content, ...mark } : block;
+      });
       return counter.hits > before ? { ...record, content } : item;
     }
     if (format === "chat" && record.role === "tool") {
       const content = result(record.tool_call_id, record.content, index);
       return counter.hits > before ? { ...record, content } : item;
     }
-    if (
-      format === "responses" &&
-      (record.type === "function_call_output" || record.type === "custom_tool_call_output")
-    ) {
-      const output = result(record.call_id, record.output, index);
-      return counter.hits > before ? { ...record, output } : item;
+    if (format === "responses") {
+      const mapped = mapResponsesResult(record, (id, output) => result(id, output, index));
+      return mapped && counter.hits > before ? mapped : item;
     }
     return item;
   });
@@ -1857,11 +1959,11 @@ function withholdSecretReads(
   const cwd = requestCwd(read.format, read.body);
   const listed = secretListing(cwd);
   const calls = read.body[listKey(read.format)] as unknown[];
-  const secret = secretCalls(read.format, calls, tags, cwd, turns);
+  const secret = secretResults(read.format, calls, tags, cwd, turns);
   const counter = { hits: 0, files: 0 };
   // A result is withheld whole, or has its secret-file search lines withheld.
   const result = (id: unknown, content: unknown, index: number): unknown => {
-    const notice = secret.get(String(id));
+    const notice = secret(id, index);
     if (notice) {
       counter.hits++;
       counter.files++;
@@ -2068,7 +2170,7 @@ export function shapingSwitch(
   if (!body || typeof body !== "object") return { on: undefined, session: false };
   if (format === "gemini") return shapingSwitch("anthropic", geminiView(body), session);
   const key = format === "responses" ? "input" : "messages";
-  const list = body[key];
+  const list = withEarnedTags(format, body, session, userHolds)[key];
   const id = session ?? undefined;
   if (!Array.isArray(list) || id === undefined) return { on: undefined, session: false };
   let decided: boolean | undefined;
@@ -2081,7 +2183,7 @@ export function shapingSwitch(
     if (last !== undefined) decided = last.toLowerCase() === "[shape]";
   }
   const answer: boolean | undefined = decided;
-  if (answer !== undefined) rememberShape(id, answer);
+  if (answer !== undefined && !isSubagent(format, body)) rememberShape(id, answer);
   return { on: sessionShapes.get(id), session: true };
 }
 
@@ -2105,25 +2207,34 @@ function imageSwitch(typed: Array<{ type: "text"; text: string }>): boolean | un
   return last ? last[0].toLowerCase() === "[allow-images:session]" : undefined;
 }
 
+// A data: URL, or an object naming one.
 function isInlineData(value: unknown): boolean {
-  return typeof value === "string" && value.startsWith("data:");
+  const url = (value as { url?: unknown } | null | undefined)?.url ?? value;
+  return typeof url === "string" && /^\s*data:/i.test(url);
 }
 
 // Anthropic image/document with a base64 source or a data: URL; chat
 // image_url, file and input_audio parts; Responses input_image and input_file.
 // engine/lib/image-payload.ts lets the same bytes through unscanned once allowed.
 function isOpaqueBlock(block: Record<string, unknown>): boolean {
-  // A Gemini part's inline bytes, which carry no type.
-  if (block.inlineData && typeof block.inlineData === "object") return true;
+  // A Gemini part's inline bytes, which carry no type. The API takes both
+  // spellings.
+  const inline = block.inlineData ?? block.inline_data;
+  if (inline && typeof inline === "object") return true;
   const source = block.source as { type?: unknown; url?: unknown } | undefined;
   switch (block.type) {
     case "image":
+    case "audio":
     case "document":
+      // An MCP result's own block, sent on as it came: data and mimeType.
+      if (typeof block.data === "string" && typeof block.mimeType === "string") return true;
       return source?.type === "base64" || isInlineData(source?.url);
     case "image_url":
-      return isInlineData((block.image_url as { url?: unknown } | undefined)?.url);
     case "input_image":
+    case "computer_screenshot":
       return isInlineData(block.image_url);
+    case "video_url":
+      return isInlineData(block.video_url);
     case "file":
       return typeof (block.file as { file_data?: unknown } | undefined)?.file_data === "string";
     case "input_file":
@@ -2191,10 +2302,17 @@ export function withholdImages(
 ): { body: Record<string, unknown>; hits: number; session: boolean } {
   const key = listKey(format);
   const list = body[key];
-  if (!Array.isArray(list)) return { body, hits: 0, session: false };
+  if (!Array.isArray(list)) {
+    // A batch holds its conversations deeper (/v1/messages/batches). No prompt
+    // is read there, so none can let an image through.
+    const count = { hits: 0 };
+    const out = replaceImages(body, format, count) as Record<string, unknown>;
+    return { body: out, hits: count.hits, session: false };
+  }
   const read = readable(format, body);
   // The typed prompt of each item, or none.
-  const prompts = (read.body[listKey(read.format)] as unknown[]).map((item) => {
+  const asked = withEarnedTags(read.format, read.body, session, userHolds);
+  const prompts = (asked[listKey(read.format)] as unknown[]).map((item) => {
     if (!item || typeof item !== "object") return [];
     const record = item as { role?: unknown; content?: unknown };
     return record.role === "user" ? typedBlocks(record.content) : [];
@@ -2216,7 +2334,7 @@ export function withholdImages(
     }
     return allowed || sticky ? item : replaceImages(item, format, count);
   });
-  if (session) rememberImages(session, sticky);
+  if (session && !isSubagent(format, body)) rememberImages(session, sticky);
   const next = count.hits === 0 ? body : { ...body, [key]: out };
   return { body: next, hits: count.hits, session: sticky };
 }
@@ -2245,12 +2363,13 @@ function swapToolName(name: string, args?: unknown): string {
 
 type Swapped = { args: unknown; swapped: number; blocked?: boolean };
 
-function block(callId: string | undefined, notice: string): Swapped {
+function block(callId: string | undefined, notice: string, tags: Set<string>): Swapped {
   reportActivity({ type: "blocked", notice, ...(callId ? { call: callId } : {}) });
   if (callId) {
+    const key = callKey(callId, requestSessions.get(tags));
     if (blockedCalls.size > MAX_REMEMBERED) blockedCalls.clear();
-    if (blockedCalls.get(callId) !== notice) sessionsChanged = true;
-    blockedCalls.set(callId, notice);
+    if (blockedCalls.get(key) !== notice) sessionsChanged = true;
+    blockedCalls.set(key, notice);
   }
   return { args: {}, swapped: 0, blocked: true };
 }
@@ -2258,6 +2377,8 @@ function block(callId: string | undefined, notice: string): Swapped {
 // The request's cwd, for protected paths named relative to it. Keyed by the
 // request's tag set, the one thing every reply rewriter is handed.
 const requestDirs = new WeakMap<Set<string>, string>();
+// The request's conversation, for what a blocked call is kept under.
+const requestSessions = new WeakMap<Set<string>, string>();
 // The request's conversation labels (trust.ts).
 const requestLabels = new WeakMap<Set<string>, Label>();
 
@@ -2331,10 +2452,10 @@ export function swapToolArguments(
   const toolName = localToolName(rawName);
   // Before the swap, and whatever the alias style: the note is this proxy's
   // own, and nothing in it is worth swapping.
-  if (holdsInputNote(args)) return block(callId, NOTE_AS_INPUT);
+  if (holdsInputNote(args)) return block(callId, NOTE_AS_INPUT, tags);
   const result = swapArguments(toolName, args, tags, callId);
   if (result.blocked) {
-    rememberBlockedInput(callId, args);
+    rememberBlockedInput(callId, args, tags);
     return result;
   }
   const id = callApproval(toolName, args);
@@ -2345,8 +2466,8 @@ export function swapToolArguments(
     notice ??= guardNotice(call.tool, call.args, { args: call.args, swapped: 0 }, tags);
   if (!notice || approvedForReason(notice, tags)) return commitSwap(args, result);
   rememberRefusal(id, notice);
-  const blocked = block(callId, approvalHint(notice, id));
-  rememberBlockedInput(callId, args);
+  const blocked = block(callId, approvalHint(notice, id), tags);
+  rememberBlockedInput(callId, args, tags);
   return blocked;
 }
 
@@ -2431,14 +2552,14 @@ function swapArguments(
         (token) => !seenLiterals.has(token) && !aliases().isStandIn(token),
       )
     : [];
-  if (invented.length > 0) return block(callId, standInBlocked(invented));
+  if (invented.length > 0) return block(callId, standInBlocked(invented), tags);
   // A stand-in the model reworded (Genes, makayla-gene) is not swapped back,
   // so the write would leave a placeholder in the file.
   const mangled =
     writes && !tags.has("pii") && !tags.has("all")
       ? [...new Set(stringsOf(swap.input).flatMap((text) => aliases().mangled(text)))]
       : [];
-  if (mangled.length > 0) return block(callId, mangledBlocked(mangled));
+  if (mangled.length > 0) return block(callId, mangledBlocked(mangled), tags);
   // A shell command sending a stand-in somewhere other than the user's own
   // hosts: swapped, the real value leaves; unswapped, the call does the
   // wrong thing. An MCP server may drive real infrastructure or post to
@@ -2448,13 +2569,14 @@ function swapArguments(
   // restored or sent as is. Web searches still work with the text as shown.
   if (swap.egress.length > 0) {
     if (swapToolName(toolName, args) === "bash")
-      return block(callId, egressBlocked([...new Set(swap.egress)]));
+      return block(callId, egressBlocked([...new Set(swap.egress)]), tags);
     if (isMcpTool(toolName))
       return block(
         callId,
         "Not run: this call contains substituted values that this tool cannot use safely. " +
           "Use existing object or network IDs instead of typed addresses or names, or ask " +
           `the user to include ${allowHint("pii")}.`,
+        tags,
       );
   }
   // Swap per span. A stand-in the book cannot resolve (often a stand-in-shaped
@@ -2547,8 +2669,8 @@ export function swapToolJson(
     args = json.trim() === "" ? {} : JSON.parse(json);
   } catch {
     // Agents repair broken JSON and run the call, which no guard has read.
-    block(callId, UNREADABLE_CALL);
-    rememberBlockedInput(callId, json);
+    block(callId, UNREADABLE_CALL, tags);
+    rememberBlockedInput(callId, json, tags);
     return { json: "{}", swapped: 0, blocked: true };
   }
   const result = swapToolArguments(toolName, args, tags, callId);

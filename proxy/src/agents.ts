@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import type { Format } from "./redact.ts";
-import { forkedAt, isSubagent } from "./shape.ts";
+import { forkedAt, isSubagent } from "./subagent.ts";
 import { firstPrompt } from "./titles.ts";
 
 export interface Agent {

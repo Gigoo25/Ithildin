@@ -89,6 +89,12 @@ const LOCAL_CLONE = new RegExp(
     String.raw`(?:\s+(?:-[qlsn]|--(?:quiet|local|no-hardlinks|shared|no-checkout|bare|mirror)))*` +
     String.raw`\s+${LOCAL_PATH}(?:\s+${LOCAL_PATH})?(?:\s+2>)?\s*$`,
 );
+// An rsync between two folders here, by the same rule: no colon, no variable,
+// and no -e or --rsh, which name a program to reach a host with.
+const LOCAL_RSYNC = new RegExp(
+  String.raw`^(?:\s+(?:-[a-df-zA-Z]+|--(?!rsh|rsync-path)[\w-]+(?:=[\w./+~*?'"-]*)?|` +
+    String.raw`[\w./+~*?'"][\w./+~*?'"-]*))+(?:\s+2>)?\s*$`,
+);
 const HOST_ARG_CLIENTS = new Set([
   "nc",
   "ncat",
@@ -164,6 +170,11 @@ const LAUNCHERS = new Set([
   "parallel",
   "{",
   "!",
+  // find's: `find . -exec curl -d … \;`.
+  "-exec",
+  "-execdir",
+  "-ok",
+  "-okdir",
   // Shell keywords before a command: `do curl …` in a loop was read as local.
   "do",
   "then",
@@ -305,11 +316,11 @@ function clientCalls(command: string): ClientCall[] {
     if (i === undefined) continue;
     const { text: client, start } = words[i]!;
     const program = clientName(client);
-    if (program === "git" && LOCAL_CLONE.test(text.slice(start - segment.index + client.length)))
-      continue;
+    const rest = text.slice(start - segment.index + client.length);
+    if (program === "git" && LOCAL_CLONE.test(rest)) continue;
+    if (program === "rsync" && LOCAL_RSYNC.test(rest)) continue;
     // Quoted settings are one word: `git -c http.extraHeader='A: b' push`.
-    const args =
-      maskShell(text.slice(start - segment.index + client.length), true).match(/\S+/g) ?? [];
+    const args = maskShell(rest, true).match(/\S+/g) ?? [];
     if (program === "git" && !gitReachesRemote(args.map((arg) => arg.replace(/["'`)]+$/, ""))))
       continue;
     calls.push({ program, text, start: segment.index, words, at: i });
@@ -317,7 +328,9 @@ function clientCalls(command: string): ClientCall[] {
   return calls;
 }
 
-const URL_HOST = /[a-z][a-z0-9+.-]*:\/\/(?:[^@\s/]*@)?(\[[^\]\s]+\]|[^/:\s?#'"]+)/gi;
+// The scheme is read back from its "://": read forward, each letter of a long
+// word started a scheme (100 KB of base64 in a curl took 10 s).
+const URL_HOST = /(?<=[a-z][a-z0-9+.-]*):\/\/(?:[^@\s/]*@)?(\[[^\]\s]+\]|[^/:\s?#'"]+)/gi;
 
 // Character ranges of everything in a Bash command that could be a network
 // destination: URL hosts, user@host / host:path arguments, and the host
@@ -482,6 +495,67 @@ function connectionHosts(command: string): Array<{ start: number; end: number }>
   );
 }
 
+// Options whose value is a file the client writes here, or the folder git works
+// in. None of it is sent.
+const LOCAL_OPTIONS: Record<string, Set<string>> = {
+  curl: new Set(["-o", "--output", "--output-dir"]),
+  wget: new Set(["-o", "-O", "-P", "--output-document", "--output-file", "--directory-prefix"]),
+  git: new Set(["-C", "--git-dir", "--work-tree"]),
+};
+// One path and nothing a shell would expand.
+const PLAIN_PATH = /^["']?[\w./+~-]+["']?$/;
+
+// The option a word holds and where its value starts in it (-o, -sSox, --output=x).
+function optionIn(word: string, program: string): { name: string; at: number } | undefined {
+  const equals = word.indexOf("=");
+  if (word.startsWith("--") && equals > 0) return { name: word.slice(0, equals), at: equals + 1 };
+  const client = URL_CLIENTS[program];
+  if (word.startsWith("--") || !client) return { name: word, at: word.length };
+  const valued = [...word.slice(1)].findIndex((letter) => !client.flags.includes(letter));
+  return valued < 0 ? undefined : { name: `-${word[valued + 1]!}`, at: valued + 2 };
+}
+
+// Where a command names a place on this machine: what an option above or a
+// redirect writes. `git -C /home/…/repo pull` and `curl -o /home/…/x` were
+// refused for naming a home path, though it never leaves.
+function localPlaces(command: string): Range[] {
+  return clientCalls(command).flatMap(({ program, text, start, words, at }) => {
+    const from = words[at]!.start - start + words[at]!.text.length;
+    // A push sends what is in the folder, so one that names it here still asks.
+    const pushes = program === "git" && /\spush(?=\s|$)/.test(text.slice(from));
+    const options =
+      !pushes && Object.hasOwn(LOCAL_OPTIONS, program) ? LOCAL_OPTIONS[program] : undefined;
+    const found: Range[] = [];
+    let named: boolean | undefined;
+    let past = false;
+    for (const word of maskShell(text.slice(from), true).matchAll(/\S+/g)) {
+      const begin = from + word.index;
+      const raw = text.slice(begin, begin + word[0].length);
+      const place = (skip: number) => {
+        if (PLAIN_PATH.test(raw.slice(skip)))
+          found.push([start + begin + skip, start + begin + raw.length]);
+      };
+      const redirect = /^(?:\d*|&)>>?\|?(?![&(>])/.exec(raw);
+      if (named !== undefined) {
+        if (named) place(0);
+        named = undefined;
+      } else if (redirect) {
+        if (redirect[0] === raw) named = true;
+        else place(redirect[0].length);
+      } else if (!raw.startsWith("-")) past ||= program === "git";
+      else if (!past) {
+        const option = optionIn(raw, program);
+        const local = !!option && !!options?.has(option.name);
+        if (option && option.at < raw.length) {
+          if (local) place(option.at);
+        } else if (program === "git" ? GIT_OPTION_VALUES.has(raw) : takesNext(raw, program))
+          named = local;
+      }
+    }
+    return found;
+  });
+}
+
 // A command continued on the next line, as one line of the same length. Read
 // apart, the second line's data belonged to no client. Heredoc bodies stay.
 export function joinLines(text: string): string {
@@ -628,8 +702,16 @@ function commandEgress(source: string, book: AliasBook, split = true): (span: Sp
         (range) => !spans.some((span) => span.start <= range.start && span.end >= range.end),
       ));
   if (!external) return () => false;
+  // A heredoc body is data even where it reads like a command.
+  const bodies = heredocBodies(text).map(({ body }) => body);
+  const local = split
+    ? localPlaces(view).filter(
+        ([from, to]) => !bodies.some((body) => from < body[1] && to > body[0]),
+      )
+    : [];
   return (span) =>
     (!regions || inside(span, regions)) &&
+    !inside(span, local) &&
     // The whole host: in `value.example.com` the value goes to example.com.
     !hosts.some((range) => span.start === range.start && span.end === range.end);
 }

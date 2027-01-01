@@ -444,6 +444,21 @@ describe("superseded harness notes", () => {
       expect(entry.content.length).toBeGreaterThan(0);
   });
 
+  it("keeps what the user pastes, though it is one tag and a later one is like it", () => {
+    const list = noted();
+    for (const [index, port] of [
+      [0, 8081],
+      [4, 9090],
+    ] as const)
+      (list[index]!.content as unknown[]).push({
+        type: "text",
+        text: `<config>\n  <port>${port}</port>\n</config>`,
+      });
+    const shaped = shapeRequest("anthropic", { messages: list })!;
+    expect(notes(shaped.body.messages as unknown[], "<config>")).toEqual(notes(list, "<config>"));
+    expect(notes(list, "<config>")).toHaveLength(2);
+  });
+
   // The same conversation as the Responses and chat APIs spell it: one call
   // with a big result early, and a tokens-left note on every typed turn.
   const spelled = (format: "responses" | "chat"): Array<Record<string, unknown>> => {

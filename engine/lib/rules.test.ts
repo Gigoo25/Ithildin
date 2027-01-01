@@ -458,6 +458,51 @@ describe("local rule additions", () => {
     }
   });
 
+  it("reads a Basic login in JSON and code, and one a registry keeps", () => {
+    const login = Buffer.from("deploy:Hq7vTz2Lw9").toString("base64");
+    for (const [text, id] of [
+      [`{"Authorization": "Basic ${login}"}`, "basic-auth-header"],
+      [`{'Authorization': 'Basic ${login}'}`, "basic-auth-header"],
+      [`"{\\"Authorization\\": \\"Basic ${login}\\"}"`, "basic-auth-header"],
+      [`headers.set("Authorization", "Basic ${login}")`, "basic-auth-header"],
+      [`{"auths": {"r.example": {"auth": "${login}"}}}`, "encoded-login"],
+      [`//r.example/:_auth=${login}`, "encoded-login"],
+    ] as const)
+      expect([text, scan(text).find((f) => f.ruleId === id)?.secretValue]).toEqual([text, login]);
+    for (const text of ['{"auth": "required"}', '{"auth": "c2Vzc2lvbg=="}', "_auth = disabled"])
+      expect([text, scan(text).some((f) => f.ruleId === "encoded-login")]).toEqual([text, false]);
+  });
+
+  it("reads a browser session's Slack pair and a phone number without its space", () => {
+    const cookie = `xoxd-${"aB3%2Fd".repeat(8)}%3D`;
+    const token = `xoxc-${"1234567890-".repeat(3)}${"a1b2c3d4".repeat(8)}`;
+    for (const value of [cookie, token])
+      expect(scan(`d=${value};`).find((f) => f.ruleId === "slack-token")?.secretValue).toBe(value);
+    const phone = (text: string) => scan(text).some((f) => f.ruleId === "pii-phone-us");
+    for (const text of ["call (415)867-5309", "call (415) 867-5309", "call 415-867-5309"])
+      expect([text, phone(text)]).toEqual([text, true]);
+    expect(phone("range 415867-5309")).toBe(false);
+  });
+
+  it("leaves a labelled fingerprint whole, and masks a longer run without one", () => {
+    const run = (octets: number) =>
+      Array.from({ length: octets }, (_, at) =>
+        ((at * 37 + 11) % 256).toString(16).padStart(2, "0"),
+      )
+        .join(":")
+        .toUpperCase();
+    const macs = (text: string) => scan(text).filter((f) => f.ruleId === "pii-mac").length;
+    for (const text of [
+      `sha256 Fingerprint=${run(32)}`,
+      `SHA1 Fingerprint=${run(20)}`,
+      `\t SHA256: ${run(32)}`,
+      `MD5:${run(16)}`,
+    ])
+      expect([text, macs(text)]).toEqual([text, 0]);
+    expect(macs(`key ${run(32)}`)).toBe(5);
+    expect(macs(`client-id 01:${run(6)}`)).toBe(1);
+  });
+
   it("does not fire device rules on lookalikes", () => {
     for (const [text, id] of [
       ["uuid 123e4567-e89b-12d3-a456-426614174000", "pii-mac"],
@@ -490,6 +535,8 @@ describe("local rule additions", () => {
       "d=/tmp/claude-1000/-home-user-dotfiles/33780a2f-db9c-4b12-b402-184c4da19d45/scratchpad",
       "projects/-home-user-work/bb2ba9e9-8aa5-4991-a42a-d457272baa9b.jsonl",
       "extracted/lfn-media-backup-1794623145//",
+      "4kqv0ry5sbh8zc1d2wz7n6x9gj3fmiap-hello-2.12.1",
+      `sha256-${Buffer.from("0f1e2d3c4b5a69788796a5b4c3d2e1f0").toString("base64")}`,
     ]) {
       expect(scan(text).some((f) => f.ruleId === "lone-token-line")).toBe(false);
     }

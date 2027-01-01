@@ -137,7 +137,33 @@ const DEV_NET = /\/dev\/(?:tcp|udp)\//;
 const CURL_SENDS = /^(?:-[a-zA-Z]*[dFT]|--data|--form|--upload-file|--json)/;
 const WGET_SENDS = /^--(?:post-(?:data|file)|body-(?:data|file)|method)/;
 const GH_SENDS =
-  /^(?:create|comment|note|edit|upload|review|merge|-f|-F|--field|--raw-field|--input)$/;
+  /^(?:create|comment|note|edit|upload|review|merge|-[fF].*|--(?:field|raw-field|input)(?:=.*)?)$/s;
+// Options before the subcommand that take the next word: `aws --profile p s3 cp`.
+const CLOUD_VALUES = new RegExp(
+  "^-[oiuh]$|^--(?:profile|region|output|endpoint-url|query|color|ca-bundle|" +
+    "cli-[a-z]+-timeout|project|account|configuration|format|verbosity|billing-project|" +
+    "impersonate-service-account)$",
+);
+const CONTAINER_VALUES = new RegExp(
+  "^-[clH]$|^--(?:config|context|host|log-level|tls(?:cacert|cert|key)|connection|url|" +
+    "identity|root|runroot)$",
+);
+const PUBLISH_VALUES = /^-[CFw]$|^--(?:filter|registry|workspace|prefix|cwd|dir|directory)$/;
+
+// The words past the options a program takes before its subcommand.
+function pastOptions(args: string[], valued: RegExp): string[] {
+  let i = 0;
+  while (args[i]?.startsWith("-")) i += valued.test(args[i]!) ? 2 : 1;
+  return args.slice(i);
+}
+
+// docker push, docker image push, docker buildx build --push.
+function pushesImage(args: string[]): boolean {
+  const [sub = "", ...rest] = pastOptions(args, CONTAINER_VALUES);
+  if (sub === "push") return true;
+  if (/^(?:image|manifest|compose)$/.test(sub)) return rest.includes("push");
+  return /^(?:build|buildx)$/.test(sub) && rest.includes("--push");
+}
 // An argument built at run time, which can carry a file's contents in a URL.
 const COMPUTED = /\$\(|`|\$\{?[A-Za-z_]/;
 
@@ -145,11 +171,11 @@ const COMPUTED = /\$\(|`|\$\{?[A-Za-z_]/;
 function methodFlagSends(args: string[], longFlag: string): boolean {
   const eqPrefix = `${longFlag}=`;
   return args.some((arg, i) => {
+    // -X alone, joined (-XPOST) or last in a cluster (-sX POST).
+    const short = /^-[#0-9BGIJLMNORSafgijklnpqsv]*X(.*)$/s.exec(arg);
     const method =
-      arg.startsWith("-X") || arg === longFlag
-        ? arg.length > 2 && arg !== longFlag
-          ? arg.slice(2)
-          : args[i + 1]
+      short || arg === longFlag
+        ? short?.[1] || args[i + 1]
         : arg.startsWith(eqPrefix)
           ? arg.slice(eqPrefix.length)
           : undefined;
@@ -158,7 +184,7 @@ function methodFlagSends(args: string[], longFlag: string): boolean {
 }
 
 function cloudUpload(name: string, args: string[]): boolean {
-  const [sub = "", action = ""] = args;
+  const [sub = "", action = ""] = pastOptions(args, CLOUD_VALUES);
   if (name === "aws") {
     if (/^(?:sns|sqs|ses|sesv2)$/.test(sub)) return true;
     return (
@@ -188,8 +214,8 @@ function sendsArgv(argv: string[], isPrivate = false): boolean {
   if (name === "rsync") return args.some((arg) => /^[^-/][^/\s]*:/.test(arg));
   if (name === "gh" || name === "glab")
     return args.some((arg) => GH_SENDS.test(arg)) || methodFlagSends(args, "--method");
-  if ((name === "docker" || name === "podman") && args[0] === "push") return true;
-  if (PUBLISHERS.has(name) && args[0] === "publish") return true;
+  if ((name === "docker" || name === "podman") && pushesImage(args)) return true;
+  if (PUBLISHERS.has(name) && pastOptions(args, PUBLISH_VALUES)[0] === "publish") return true;
   if (name === "twine" && args[0] === "upload") return true;
   if (cloudUpload(name, args)) return true;
   if (
@@ -315,7 +341,15 @@ type Entry = {
   privateAt: number | undefined;
 };
 const sessions = new Map<string, Entry>();
-// Subagent call id → the labels its answer carries, judged once.
+// A server that numbers calls from call_0 gives every chat the same ids: one
+// chat's block notice replaced another's results, and one subagent's clean
+// answer vouched for another's. Such an id is kept with its conversation. An id
+// with a random part is not, so a forked chat, which has a new session, keeps
+// what is known about its calls.
+export const UNIQUE_ID = /(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{8,}/i;
+export const callKey = (callId: string, session?: string | null): string =>
+  session && !UNIQUE_ID.test(callId) ? `${callId}\0${session}` : callId;
+// Subagent call (callKey) → the labels its answer carries, judged once.
 const answers = new Map<string, Label>();
 let labelsDirty = false;
 
@@ -387,8 +421,9 @@ export function conversationLabel(seen: Seen, session?: string | null, now = Dat
   const since = key && previous ? previous.seenAt : now - SUBAGENT_WINDOW_MS;
   const label = { untrusted: seen.outside, private: seen.secret };
   for (const id of seen.subagents) {
-    const answer = answers.get(id) ?? labelledSince(key, since);
-    remember(answers, id, answer, CALLS_MAX);
+    const call = callKey(id, session);
+    const answer = answers.get(call) ?? labelledSince(key, since);
+    remember(answers, call, answer, CALLS_MAX);
     label.untrusted ||= answer.untrusted;
     label.private ||= answer.private;
   }

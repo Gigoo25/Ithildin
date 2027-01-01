@@ -293,13 +293,17 @@ export class Agent {
     const blocks = (last?.content ?? []) as Fields[];
     const at = blocks.findLastIndex((b) => b.type !== "thinking");
     if (at >= 0) blocks[at] = { ...blocks[at], cache_control: marker };
+    const billed = this.subagent ? "; cc_is_subagent=true" : "";
     return {
       model: this.subagent ? "claude-haiku-5-5" : "claude-opus-5-5",
       max_tokens: 32000,
       stream: true,
       thinking: { type: "adaptive" },
       system: [
-        { type: "text", text: "x-anthropic-billing-header: cc_version=2.1" },
+        {
+          type: "text",
+          text: `x-anthropic-billing-header: cc_version=2.1${billed}`,
+        },
         {
           type: "text",
           text: `${this.persona("Claude Code")}\n\n${this.world.memory}`,
