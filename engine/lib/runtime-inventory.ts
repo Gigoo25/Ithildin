@@ -7,7 +7,7 @@ import { looksLikeAlias } from "./aliases.ts";
 import { assert } from "./assert.ts";
 
 // Single-label names that fire on ordinary prose or distro defaults.
-const GENERIC = new Set([
+export const GENERIC = new Set([
   "localhost",
   "local",
   "linux",

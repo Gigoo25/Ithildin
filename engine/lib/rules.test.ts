@@ -907,16 +907,16 @@ describe("freeform name recall", () => {
     expect(
       scan(["deploy", "@build", "box.io"].join("")).some((f) => f.ruleId === "pii-user-at-host"),
     ).toBe(true);
-    expect(scan("/home/deploy/src").some((f) => f.ruleId === "pii-home-user")).toBe(true);
+    expect(scan("/home/brantwell/src").some((f) => f.ruleId === "pii-home-user")).toBe(true);
   });
 
   it("takes the user from a Windows home path, in one backslash or two", () => {
     for (const text of [
-      String.raw`C:\Users\deploy\src`,
-      String.raw`"cwd": "D:\\Users\\deploy\\repo"`,
+      String.raw`C:\Users\brantwell\src`,
+      String.raw`"cwd": "D:\\Users\\brantwell\\repo"`,
     ]) {
       const found = scan(text).filter((f) => f.ruleId === "pii-home-user");
-      expect(found.map((f) => f.secretValue)).toEqual(["deploy"]);
+      expect(found.map((f) => f.secretValue)).toEqual(["brantwell"]);
     }
     for (const text of [
       String.raw`C:\Users\Public\Desktop`,

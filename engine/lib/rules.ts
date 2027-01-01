@@ -15,6 +15,7 @@ import {
   getValidator,
   isPrivateIpv6,
   isReservedIpv4,
+  isReservedIpv6,
   isValidIpv4,
   validateBitcoinAddress,
   validateBrCpf,
@@ -32,8 +33,9 @@ import { ALIAS_LABEL } from "./aliases.ts";
 import { configFile, setting } from "./names.ts";
 import { assert } from "./assert.ts";
 import { CONTEXT_RULES } from "./context-rules.ts";
-import { isMisread } from "./misreads.ts";
-import { isLiteralCredential, isLiteralPassword } from "./context-validators.ts";
+import { isMisread, TYPE_NAMES } from "./misreads.ts";
+import { isGenericAccount } from "./generic-names.ts";
+import { isCommandPassword, isLiteralCredential, isLiteralPassword } from "./context-validators.ts";
 
 export type Category = "secret" | "pii";
 
@@ -374,6 +376,8 @@ function hasNearbyContextWord(
     // written against the number, so it is looked for as written.
     // biome-ignore lint/suspicious/noControlCharactersInRegex: the ASCII range is the test
     if (!/^[\x00-\x7f]+$/.test(word)) return lowered.includes(word);
+    // The sets hold single words, so a label of several is looked for in order.
+    if (word.includes(" ")) return ` ${lowered.replace(/[^a-z0-9]+/g, " ")} `.includes(` ${word} `);
     return nearby.has(word) || own.has(word);
   });
 }
@@ -819,17 +823,6 @@ function isMethodCall(value: string, match: RegExpMatchArray | undefined): boole
   return match.input[match.index + match[0].length] === "(";
 }
 
-// Type names that follow a label in annotations (`host: string`,
-// `user: str`), which the labeled host/username rules would otherwise take
-// for values.
-const TYPE_NAMES = new RegExp(
-  String.raw`^(?:string|str|number|int|integer|float|double|bool|boolean|any|unknown|never|` +
-    String.raw`void|object|bytes|dict|list|tuple|char|symbol|bigint|undefined|option|` +
-    String.raw`optional|vec|array|record|promise|map|set|i8|i16|i32|i64|u8|u16|u32|u64|usize|` +
-    String.raw`isize|f32|f64)$`,
-  "i",
-);
-
 // Words after a host label that are not host names: generic nouns, English
 // contraction stems (`host: don't`) and literals.
 const HOST_STEMS = new RegExp(
@@ -852,6 +845,62 @@ const PLACEHOLDER_NAMES = new RegExp(
     String.raw`import|demo|test|tester|example|sample|default|dummy|fake|bench)$`,
   "i",
 );
+
+// Names a machine has by default or by its role, so one names no one's machine.
+const COMMON_HOSTS = new RegExp(
+  String.raw`^(?:debian|ubuntu|fedora|arch|archlinux|nixos|raspberrypi|kali|centos|alpine|rocky|` +
+    String.raw`laptop|desktop|macbook|imac|phone|box|container|docker|nas|router|web|app|api|dev|` +
+    String.raw`prod|production|staging|build|cloud|main|master|edge|head|latest|sha\d+)$`,
+  "i",
+);
+
+// Whether the word after `user@` in a prompt or an ssh command is one machine's
+// own name. It is masked everywhere after this, so a common word must not pass.
+function isMachineName(value: string): boolean {
+  return (
+    value.length >= 3 &&
+    /[a-z]/i.test(value) &&
+    !HOST_STEMS.test(value) &&
+    !COMMON_HOSTS.test(value) &&
+    !PLACEHOLDER_NAMES.test(value) &&
+    !isGenericAccount(value)
+  );
+}
+
+// A network named by its owner, not a status, a type or a sentence about one.
+function isNetworkName(value: string): boolean {
+  return (
+    !/^(?:any|hidden|home|guest|wi-?fi|network|internet|ssid|(?:the|an?|your|my)\s.*)$/i.test(
+      value,
+    ) &&
+    !/[,;]$|^\S+\.\S+$/.test(value) &&
+    value.split(" ").length < 5 &&
+    !HOST_STEMS.test(value) &&
+    !PLACEHOLDER_NAMES.test(value) &&
+    !TYPE_NAMES.test(value)
+  );
+}
+
+// The rest of an IPv6 address after its first group. It may be followed by a
+// colon (`root@fd00:…::1:/srv`) or, when written in full, by a port.
+const IPV6_REST =
+  String.raw`(?::[0-9a-f]{0,4}){0,6}(?::[0-9a-f]{1,4}|::)` +
+  String.raw`(?![0-9a-f]|:(?!\d{1,5}(?![0-9a-f:]))[0-9a-f:])`;
+// Cloudflare, Google and Quad9: in every resolver config, and no one's own.
+const PUBLIC_RESOLVERS = /^(?:2606:4700:4700|2001:4860:4860|2620:fe)::/i;
+
+const NAME_CHAR = String.raw`[\p{L}\p{M}\p{N}_-]`;
+// `/home/notes.json` is a file; `/home/jan.jansen` is a person.
+const FILE_ENDINGS =
+  "(?:txt|json|jsonc|yaml|yml|toml|log|conf|cfg|ini|env|csv|html|css|png|jpe?g|svg|pdf|zip|" +
+  "tar|tgz|xml|sql|nix|lock|bak|pem|key|service|git|img|iso|mjs|cjs|tsx|jsx)";
+// One label: a dotted public name is public, and an internal one has its own rule.
+const SHORT_HOST = String.raw`([a-z0-9][a-z0-9-]{0,61}[a-z0-9])(?![\w-]|\.\w)`;
+
+const LATITUDE = String.raw`\blat(?:itude)?[ \t]{1,3}(-?\d{1,2}\.\d{2,15})`;
+const TO_LONGITUDE =
+  String.raw`°?[ \t]?[NS]?[ \t,;]{1,4}(?:and[ \t]{1,3})?` +
+  String.raw`(?:longitude|long|lng|lon)[ \t]{1,3}`;
 
 // Interpreters and package runners, which follow a host label in a command
 // (`Server: python3 -m http.server`) and are never a host. python3 was
@@ -1172,6 +1221,20 @@ const LOCAL_RULES: Rule[] = [
     category: "pii",
   },
   {
+    // A log or an interface listing states an address by where it stands: the
+    // start of an access-log line, `from … port 50122`, `inet …/24`.
+    id: "pii-ipv4-public-log",
+    description: "Public IPv4 Address in a log line or interface listing",
+    regex: new RegExp(
+      String.raw`(?<![\w.-])\d{1,3}(?:\.\d{1,3}){3}(?=[ \t]+port[ \t]+\d|` +
+        String.raw`[ \t]+\S{1,64}[ \t]+\S{1,64}[ \t]+\[\d{1,2}\/[A-Z])|` +
+        String.raw`(?<=\binet[ \t]|\b[Bb]an[ \t]|::ffff:)\d{1,3}(?:\.\d{1,3}){3}(?![\w-]|\.\d)`,
+      "g",
+    ),
+    validate: (value: string) => !isReservedIpv4(value),
+    category: "pii",
+  },
+  {
     // The default's words, "ip" and "ipv4", are whole words: a label that
     // holds one (server_ip=) or an address named by what it is (host, server)
     // was not context. The octet check keeps a version number out.
@@ -1195,6 +1258,7 @@ const LOCAL_RULES: Rule[] = [
       "remote_ip",
       "client_ip",
       "remote_addr",
+      "rhost",
       "address",
       "addr",
       "host",
@@ -1326,23 +1390,36 @@ const LOCAL_RULES: Rule[] = [
     id: "pii-ipv6-private",
     description: "IPv6 Address (link-local or unique-local)",
     regex: new RegExp(
-      String.raw`(?<![0-9a-f:])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f])` +
-        String.raw`(?::[0-9a-f]{0,4}){1,7}(?![0-9a-f:])`,
+      String.raw`(?<![0-9a-f:])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f])` + IPV6_REST,
       "gi",
     ),
     category: "pii",
     validate: isPrivateIpv6,
   },
   {
+    // Global addresses all start with 2 or 3 and a full first group, so one needs
+    // no label either: no time, MAC or C++ path has that shape.
+    id: "pii-ipv6-public",
+    description: "IPv6 Address (public)",
+    regex: new RegExp(String.raw`(?<![0-9a-z:.])[23][0-9a-f]{3}` + IPV6_REST + "(?![g-z])", "gi"),
+    category: "pii",
+    validate: (value: string) =>
+      !isReservedIpv6(value) && !value.endsWith("::") && !PUBLIC_RESOLVERS.test(value),
+  },
+  {
     id: "pii-home-user",
     description: "Username in home-directory path (generic)",
-    // Three characters at least, as in pii-user-at-host. Windows paths come
-    // with one backslash, doubled for each JSON string around them. The shared profiles every
-    // machine has (Public, Shared, Default) name no one.
+    // Three characters at least, as in pii-user-at-host, unless a dot and a
+    // separator make it a full name (`j.smith\`). Windows paths come with one
+    // backslash, doubled for each JSON string around them. The shared profiles
+    // every machine has (Public, Shared, Default) name no one.
     regex: new RegExp(
       String.raw`(?:\/(?:home|Users)\/|\b[A-Z]:\\{1,8}Users\\{1,8})` +
-        String.raw`(?!(?:Public|Shared|Default|All Users)\b)([a-z_][a-z0-9_-]{2,30})`,
-      "gi",
+        String.raw`(?!(?:Public|Shared|Default|All Users)\b)` +
+        String.raw`([\p{L}_]${NAME_CHAR}{0,30}(?:\.${NAME_CHAR}{1,30}){1,2}(?=[\\/])|` +
+        String.raw`[\p{L}_]${NAME_CHAR}{2,30}(?:\.(?!${FILE_ENDINGS}\b)\p{L}${NAME_CHAR}{2,30}` +
+        String.raw`(?!${NAME_CHAR}|\.\p{L}))?)`,
+      "giu",
     ),
     secretGroup: 1,
     category: "pii",
@@ -1400,6 +1477,58 @@ const LOCAL_RULES: Rule[] = [
   // inventory above still covers those. These fire on structure instead:
   // internal-only DNS suffixes, Tailscale CGNAT addresses, home-dir paths,
   // user@host addresses, and labeled username assignments.
+  {
+    // The same internal label with the company's own domain behind it
+    // (`db1.corp.acme.com`), where pii-internal-host stops at the label. A real
+    // ending is required: `sun.internal.util.Foo` is a package.
+    id: "pii-internal-host-domain",
+    description: "Internal hostname under a company domain",
+    regex: new RegExp(
+      String.raw`(?<![\w./@-])((?:[A-Za-z0-9-]{1,63}\.){1,6}(?:corp|internal|intranet|lan|intra)` +
+        String.raw`(?:\.[A-Za-z0-9-]{1,63}){1,3}\.(?:com|net|org|io|co|dev|app|cloud|ai|tech|` +
+        String.raw`eu|us|uk|nl|be|de|fr|es|it|ch|at|se|no|dk|fi|pl|ie|pt|cz|ca|au|nz|jp|in|br))` +
+        String.raw`(?![\w(-]|\.\w)`,
+      "gi",
+    ),
+    validate: (value: string) => !/(?:^|\.)example\.(?:com|net|org)$/i.test(value),
+    secretGroup: 1,
+    category: "pii",
+  },
+  {
+    id: "pii-cloud-host",
+    description: "Cloud machine name that spells out its address",
+    regex: /(?<![\w-])(?:ec2|ip)-\d{1,3}(?:-\d{1,3}){3}(?![\w-])/g,
+    category: "pii",
+  },
+  {
+    // pii-user-at-host masks the login alone, since what follows an @ is often a
+    // version or a branch. A shell prompt and a remote path show it is a machine.
+    id: "pii-prompt-host",
+    description: "Hostname in a shell prompt or remote path",
+    regex: new RegExp(
+      String.raw`(?<![\w./-])[a-z_][a-z0-9_.-]{0,30}@${SHORT_HOST}(?=:[~/]|` +
+        String.raw`[ \t][^\]\r\n]{1,80}\][#$%]|[ \t]\S{1,80}[ \t][#$%](?:[ \t]|$)|[ \t]MINGW)`,
+      "gim",
+    ),
+    secretGroup: 1,
+    validate: isMachineName,
+    category: "pii",
+  },
+  {
+    id: "pii-ssh-host",
+    description: "Hostname given to ssh or a copy over ssh, or in a public key's comment",
+    regex: new RegExp(
+      String.raw`(?:\b(?:ssh|scp|sftp|rsync|mosh|sshfs|ssh-copy-id)[ \t]` +
+        String.raw`(?:[^\r\n;|&]{0,200}?[ \t'"])?|` +
+        String.raw`\b(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d{3})[ \t]+` +
+        String.raw`AAAA[\w+/=]{30,2000}[ \t]+)` +
+        String.raw`[a-z_][a-z0-9_.-]{0,30}@${SHORT_HOST}`,
+      "gi",
+    ),
+    secretGroup: 1,
+    validate: isMachineName,
+    category: "pii",
+  },
   {
     id: "pii-internal-host",
     description: "Internal hostname (generic)",
@@ -1470,15 +1599,55 @@ const LOCAL_RULES: Rule[] = [
     id: "pii-machine-id",
     description: "Machine ID / NixOS hostId assignment",
     regex:
-      /(?:\bmachine[-_]?id|\bhost-?ids?)["']?\s*[:=]\s*["']?([0-9a-f]{8}(?:[0-9a-f]{24})?)\b/gi,
+      /(?:\bmachine[-_ ]?id|\bhost-?ids?)["']?\s*[:=]\s*["']?([0-9a-f]{8}(?:[0-9a-f]{24})?)\b/gi,
     secretGroup: 1,
     category: "pii",
   },
   {
     id: "pii-ssid",
     description: "WiFi network name assignment",
-    regex: /\bssid["']?\s*[:=]\s*["']([^"'`\n]{1,32})["']/gi,
+    regex: /\be?ssid["']?\s*[:=]\s*["']([^"'`\n]{1,32})["']/gi,
     secretGroup: 1,
+    category: "pii",
+  },
+  {
+    // As `iw`, `netsh` and hostapd.conf print one. Capitals or the line's start,
+    // since `ssid: string` and `ssid=ssid,` are code.
+    id: "pii-ssid-line",
+    description: "WiFi network name on a line of its own, unquoted",
+    regex: new RegExp(
+      String.raw`(?:^[ \t]*SSID(?:[ \t]+\d{1,2})?[ \t]*:[ \t]+|^ssid=)` +
+        String.raw`(?![\s"'$<({[])([^\r\n"'\x60(){}<>$]{1,32}?)[ \t]*$`,
+      "gm",
+    ),
+    secretGroup: 1,
+    validate: isNetworkName,
+    category: "pii",
+  },
+  {
+    // Further along a line the name has no clear end, so it is one word that
+    // someone made up: `Karelhof-Boven`, `Karelhof24`, and not `Pre-shared`.
+    id: "pii-ssid-inline",
+    description: "WiFi network name after its label inside a line",
+    regex: new RegExp(
+      String.raw`\bSSID:[ \t]+([A-Z][A-Za-z]{0,30}(?:[-_](?=[A-Z0-9])|\d)[\w-]{0,30}(?<![_-]))` +
+        String.raw`(?![A-Za-z0-9])`,
+      "g",
+    ),
+    secretGroup: 1,
+    validate: isNetworkName,
+    category: "pii",
+  },
+  {
+    id: "pii-ssid-connect",
+    description: "WiFi network name given to nmcli",
+    regex: new RegExp(
+      String.raw`\bnmcli\b[^\r\n;|&]{0,80}?[ \t]wifi[ \t]+connect[ \t]+` +
+        String.raw`(["']?)([^\r\n"'\x60$<]{1,32}?)\1(?=\s|$)`,
+      "g",
+    ),
+    secretGroup: 2,
+    validate: isNetworkName,
     category: "pii",
   },
   // US financial/travel identifiers have no checksum or fixed prefix, so
@@ -1778,6 +1947,25 @@ const LOCAL_RULES: Rule[] = [
   // are lists far more often than locations, so decimals are required
   // unless direction letters or degree marks say otherwise. Ranges kill
   // versions and dates that survive the shape.
+  {
+    // pii-geo-decimal wants the two numbers side by side, and a label without a
+    // colon is no column. One alone is a latency in milliseconds.
+    id: "pii-geo-labeled-lat",
+    description: "Latitude in a labelled pair",
+    regex: new RegExp(`${LATITUDE}(?=${TO_LONGITUDE}-?\\d)`, "gi"),
+    secretGroup: 1,
+    category: "pii",
+  },
+  {
+    id: "pii-geo-labeled-lon",
+    description: "Longitude in a labelled pair",
+    regex: new RegExp(
+      `${LATITUDE}${TO_LONGITUDE}`.replace("(-?", "(?:-?") + String.raw`(-?\d{1,3}\.\d{2,15})`,
+      "gi",
+    ),
+    secretGroup: 1,
+    category: "pii",
+  },
   {
     id: "pii-geo-decimal",
     description: "Lat/long decimal pair",
@@ -2251,6 +2439,19 @@ const BUILTIN_PREFILTERS: Readonly<Record<string, readonly string[]>> = {
   "powershell-plaintext-securestring": ["convertto-securestring"],
   "redis-auth": ["AUTH", "redis-cli"],
   "mysql-password": ["mysql", "mariadb"],
+  "command-password": ["sshpass", "nmcli"],
+  "pii-ipv4-public-log": [" port ", "\tport", "inet", "an ", "::ffff:", '] "'],
+  "pii-ipv6-public": [":"],
+  "pii-home-user": ["/home/", "/users/", "users\\"],
+  "pii-internal-host-domain": [".corp.", ".internal.", ".intranet.", ".lan.", ".intra."],
+  "pii-cloud-host": ["ec2-", "ip-"],
+  "pii-prompt-host": ["@"],
+  "pii-ssh-host": ["@"],
+  "pii-ssid-line": ["SSID", "ssid="],
+  "pii-ssid-inline": ["SSID:"],
+  "pii-ssid-connect": ["nmcli"],
+  "pii-geo-labeled-lat": ["lat"],
+  "pii-geo-labeled-lon": ["lat"],
 };
 
 function attachBuiltinPrefilters(rules: Rule[]): Rule[] {
@@ -2644,6 +2845,12 @@ function scanView(rule: Rule, text: string, view: string): LocatedFinding[] {
 
 // False when the value reads as a placeholder, or a captured value is not
 // shaped like a secret.
+const LITERAL_CHECKS = new Set<unknown>([
+  isCommandPassword,
+  isLiteralCredential,
+  isLiteralPassword,
+]);
+
 function secretShaped(
   rule: Rule,
   secretValue: string,
@@ -2658,7 +2865,7 @@ function secretShaped(
   // A PIN in an explicit password field is not an ordinary count. Only this
   // validator permits numbers; generic secret and entropy rules still refuse them.
   // A six-digit API token under a credential key is the same case.
-  const literal = rule.validate === isLiteralPassword || rule.validate === isLiteralCredential;
+  const literal = LITERAL_CHECKS.has(rule.validate);
   const literalPin = literal && /^\d+$/.test(secretValue);
   // `<password>…</password>` reads as a `<placeholder>` by its opening tag; the
   // value inside is what the placeholder test is for.

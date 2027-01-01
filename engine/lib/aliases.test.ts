@@ -20,6 +20,7 @@ import {
   loadAliasKey,
   looksLikeAlias,
   registerAliasLabels,
+  WordIndex,
 } from "./aliases.ts";
 
 const KEY = Buffer.alloc(32, 7);
@@ -30,6 +31,16 @@ it("is stable for one key and different under another", () => {
   expect(new AliasBook(Buffer.alloc(32, 8)).host("zqx-api.zqxcorp.internal")).not.toBe(
     book().host("zqx-api.zqxcorp.internal"),
   );
+});
+
+it("gives a cloud machine's name a stand-in address, the same way round each time", () => {
+  for (const kind of ["ip", "ec2"]) {
+    const real = `${kind}-10-32-7-61`;
+    const host = book().host(`${real}.ec2.internal`);
+    expect(host).toMatch(new RegExp(`^${kind}-\\d{1,3}(?:-\\d{1,3}){3}\\.\\w+\\.internal$`));
+    expect(host).not.toContain("-32-7-61");
+    expect(book().host(`${real}.ec2.internal`)).toBe(host);
+  }
 });
 
 it("keeps role words and shared domains in hostnames", () => {
@@ -406,4 +417,44 @@ it("never cuts a streamed reply inside a stand-in whose last word starts another
     expect([5, held.length]).toContain(b.holdPrefixStart(held, held.length));
   }
   expect(b.holdPrefixStart(`Dear ${standIns[0]} `, `Dear ${standIns[0]} `.length)).toBe(5);
+});
+
+it("finds known words the way a search for each of them does", () => {
+  // Small alphabets, so words start, overlap and end inside one another. The
+  // last two share the head number of an ASCII pair.
+  let seed = 1;
+  const pick = (from: string) => {
+    seed = (seed * 48271) % 2147483647;
+    return from[seed % from.length]!;
+  };
+  const make = (size: number, from: string) =>
+    Array.from({ length: size }, () => pick(from)).join("");
+  const ends = (char: string | undefined) => !/[A-Za-z0-9]/.test(char ?? "");
+  for (let round = 0; round < 300; round++) {
+    const from = round % 2 ? "ab-" : "abnA.\\ éšŁ";
+    const least = round % 3 ? 2 : 1;
+    const words = Array.from({ length: 6 }, (_, i) => make(least + (i % 4), from));
+    const index = new WordIndex();
+    for (const word of words) index.add(word);
+    const text = make(80, from);
+    for (const whole of [true, false]) {
+      const expected: Array<{ start: number; end: number }> = [];
+      for (let at = 0; at < text.length; at++) {
+        const escaped = text[at - 2] === "\\" && /[ntr]/.test(text[at - 1]!);
+        if (whole && !ends(text[at - 1]) && !escaped) continue;
+        const sizes = words
+          .filter((word) => text.startsWith(word, at))
+          .map((word) => word.length)
+          .filter((size) => !whole || ends(text[at + size]));
+        if (!sizes.length) continue;
+        expected.push({ start: at, end: at + Math.max(...sizes) });
+        at += Math.max(...sizes) - 1;
+      }
+      expect([...index.find(text, whole)]).toEqual(expected);
+    }
+  }
+  const index = new WordIndex();
+  index.add("ab");
+  index.clear();
+  expect([...index.find("ab", true)]).toEqual([]);
 });

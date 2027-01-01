@@ -146,6 +146,16 @@ describe("contextual built-in rules", () => {
     }
   });
 
+  it("detects European addresses written in capitals", () => {
+    for (const [id, text] of [
+      ["pii-address-fr", "12 RUE DES TILLEULS, 34120 PEZENAS"],
+      ["pii-address-it", "VIA GARIBALDI 12, 40121 BOLOGNA"],
+      ["pii-address-de", "LINDENSTRASSE 59, 86150 AUGSBURG"],
+      ["pii-address-es", "CALLE SERRANO 24, 28001 MADRID"],
+    ] as const)
+      detects(id, text, text);
+  });
+
   it("validates compact and spaced UK National Insurance numbers", () => {
     for (const number of ["AB 12 34 56 C", "AB123456C", "AB\t12\t34\t56\tC"]) {
       detects("pii-nino-uk", `NINO: ${number}`, number);
@@ -288,6 +298,54 @@ describe("contextual built-in rules", () => {
     ]) {
       expect(values(command, "password-cli-flag")).toEqual([]);
     }
+  });
+
+  it("detects a password attached to a command's flag, and not a port or a field", () => {
+    for (const [id, text, expected] of [
+      ["mysql-password", "mysql -u root -pZq7vLm2x shop", "Zq7vLm2x"],
+      ["mysql-password", "mysqldump -pbrandewijn shop", "brandewijn"],
+      ["command-password", "sshpass -p Zq7vLm2x ssh root@10.0.0.5", "Zq7vLm2x"],
+      ["command-password", "sshpass -v -pbrandewijn ssh x", "brandewijn"],
+      ["command-password", "nmcli dev wifi connect x password Zq7vLm2x", "Zq7vLm2x"],
+      ["command-password", "nmcli con modify x wifi-sec.psk Zq7vLm2x", "Zq7vLm2x"],
+    ] as const)
+      detects(id, text, expected);
+    for (const text of [
+      "docker run --name mysql -p3306:3306 mysql",
+      "docker run --name mysql -p127.0.0.1:3306:3306 mysql",
+      "mysql -u root -pPASSWORD shop",
+      "mysql -u root -p shop",
+      "sshpass -e ssh -p 2222 root@x",
+      "sshpass -p $PASS ssh root@x",
+      "nmcli -g wifi-sec.psk connection show x",
+    ])
+      for (const id of ["mysql-password", "command-password"]) expect(values(text, id)).toEqual([]);
+  });
+
+  it("detects a quoted password whose key has a type or a longer assignment", () => {
+    for (const before of [
+      "password: str = ",
+      "password: str | None = ",
+      "const password: string = ",
+      "let password: &'static str = ",
+      "password := ",
+      "$password => ",
+      "password string = ",
+      "db_password: Optional[str] = ",
+    ]) {
+      const text = `${before}"Zq7vLm2x"`;
+      expect({ text, kept: redactText(text).text.includes("Zq7vLm2x") }).toEqual({
+        text,
+        kept: false,
+      });
+      expect(redactText(text).text.startsWith(before)).toBe(true);
+    }
+  });
+
+  it("detects a bot token inside the address it is used in", () => {
+    const token = `7481920365:AA${"Hq3xVb9LmZ".repeat(3)}Wy5`;
+    for (const before of ["https://api.telegram.org/bot", "TOKEN ", ""])
+      expect(values(`${before}${token}/getMe`, "telegram-bot-token")).toEqual([token]);
   });
 
   it("detects netrc password lines and inline machine records", () => {

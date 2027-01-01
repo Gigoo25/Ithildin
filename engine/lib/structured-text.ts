@@ -1,6 +1,7 @@
 // Structured DOCUMENT text only. It never traverses provider numeric fields.
 import { assertScanBudget, type Category, type LocatedFinding } from "./rules.ts";
 import type { ScalarEnvelope } from "./redaction-spans.ts";
+import { isCodeAnnotation } from "./misreads.ts";
 import { areCounts, kindsOf, pickValues, type Kind } from "./column-names.ts";
 const SECRET_LABELS = new Set([
   "password",
@@ -335,7 +336,10 @@ export function assignmentEdits(text: string, check = assertScanBudget): Located
       const group = m[2] !== undefined ? 2 : m[3] !== undefined ? 3 : 4;
       const val = m[group]!;
       const empty =
-        (group === 4 && (/^(?:null|true|false)$/.test(val) || isReferencePath(val))) ||
+        (group === 4 &&
+          (/^(?:null|true|false)$/.test(val) ||
+            isReferencePath(val) ||
+            isCodeAnnotation(val, m[0].slice(m.indices![4]![1] - m.index)))) ||
         REFERENCE_ONLY.test(val);
       if (category && val.length && !empty) {
         const [start, stop] = m.indices![group]!;

@@ -65,7 +65,7 @@
     {
       "id": "telegram-bot-token",
       "description": "Telegram Bot Token",
-      "regex": "\\b[0-9]{6,12}:AA[0-9A-Za-z_-]{30,128}\\b",
+      "regex": "(?:\\b|(?<=\\bbot))[0-9]{6,12}:AA[0-9A-Za-z_-]{30,128}(?![0-9A-Za-z_-])",
       "category": "secret"
     },
     {

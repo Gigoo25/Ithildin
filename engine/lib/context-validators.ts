@@ -20,6 +20,17 @@ export function isLiteralPassword(value: string, match?: RegExpMatchArray): bool
   );
 }
 
+// The argument a command takes its password in holds nothing else, so a plain
+// word there is one (`mysql -pletmein`), unless it stands for a password.
+export function isCommandPassword(value: string, match?: RegExpMatchArray): boolean {
+  return (
+    isLiteralPassword(value, match) ||
+    (/^\p{L}{4,}$/u.test(value) &&
+      !isPlaceholder(value) &&
+      !/^(?:(?:your|my|db|root|the)?(?:password|passwd|pass|pwd|secret)|null|none)$/i.test(value))
+  );
+}
+
 // A token, secret or API key, unlike a password, is not a word someone chose:
 // `"token": "string"` in an API schema and `apiKey: "Required"` describe one.
 // No spaces either; a passphrase is the password rules' business. Four

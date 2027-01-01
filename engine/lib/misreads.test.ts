@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { isCodeReference, isUnitName } from "./misreads.ts";
+import { redactText } from "../core.ts";
+import { isCodeAnnotation, isCodeReference, isUnitName } from "./misreads.ts";
 import { scan } from "./rules.ts";
 
 const hit = (text: string, id: string) => scan(text).some((f) => f.ruleId === id);
@@ -7,6 +8,33 @@ const hit = (text: string, id: string) => scan(text).some((f) => f.ruleId === id
 const join = (...parts: string[]) => parts.join("");
 
 describe("matches that are something else", () => {
+  it("reads a type or an expression after a credential label as code", () => {
+    for (const text of [
+      "  password: string;",
+      "  apiKey?: string | undefined;",
+      "  privateKey: CryptoKey;",
+      "def login(user: str, password: Optional[str]):",
+      "password = forms.CharField(max_length=32)",
+      "password = form.password",
+      "  password VARCHAR(255) NOT NULL,",
+      "  token: AccessToken,",
+    ])
+      expect(redactText(text).text).toBe(text);
+  });
+
+  it("still takes a value that only looks a little like code", () => {
+    for (const [value, following] of [
+      ["Str1ngToken", ";"],
+      ["hunterzwei99", ";"],
+      ["Token", ""],
+      ["set", ""],
+      ["connect('hunterzwei99')", ";"],
+      ["form.hunterzwei99", ""],
+      [`string${"a|".repeat(200)}`, ";"],
+    ] as const)
+      expect({ value, code: isCodeAnnotation(value, following) }).toEqual({ value, code: false });
+  });
+
   it("reads go test's report as test names, and PASS: as a password elsewhere", () => {
     expect(hit("--- PASS: TestParseThing (0.00s)", "env-assignment")).toBe(false);
     expect(hit("    --- PASS: TestParse/empty_input (0.01s)", "env-assignment")).toBe(false);

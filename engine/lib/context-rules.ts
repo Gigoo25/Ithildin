@@ -69,6 +69,14 @@ const AWS_ID =
   String.raw`(?:A3T[A-Z0-9]|AKIA|ABIA|ACCA|APKA|ASCA|AGPA|AIDA|AROA|` +
   String.raw`AIPA|ANPA|ANVA|ASIA)`;
 
+// What stands between a key and its quoted value: `=`, `:`, PHP's `=>`, Go's
+// `:=`, or a type and then `=` (`: str | None =`, `: &'static str =`, `string =`).
+const ASSIGNS =
+  String.raw`(?::=|=>|=|\??:(?:[ \t]*(?:&(?:'static[ \t]+)?)?[A-Za-z_][\w.]{0,40}` +
+  String.raw`(?:\[[^\]\r\n]{0,40}\]|<[^>\r\n]{0,40}>)?\??` +
+  String.raw`(?:[ \t]*\|[ \t]*\w{1,40}){0,3}[ \t]*=)?|` +
+  String.raw`[ \t]string[ \t]*=)`;
+
 export const CONTEXT_RULES: RuleConfig[] = [
   {
     id: "pii-date-of-birth",
@@ -126,7 +134,8 @@ export const CONTEXT_RULES: RuleConfig[] = [
     description: "French street address with postal code and town",
     regex:
       `${EURO_START}\\d{1,4}(?:[ \\t]?(?:bis|ter))?[ \\t]+` +
-      `(?:[Rr]ue|[Aa]venue|[Bb]oulevard|[Aa]llée|[Cc]hemin|[Pp]lace|[Ii]mpasse)` +
+      `(?:[Rr]ue|[Aa]venue|[Bb]oulevard|[Aa]llée|[Cc]hemin|[Pp]lace|[Ii]mpasse|` +
+      `RUE|AVENUE|BOULEVARD|ALL[ÉE]E|CHEMIN|PLACE|IMPASSE)` +
       `[ \\t]+${STREET_NAME}${POSTAL_CITY}`,
     flags: "gu",
     category: "pii",
@@ -135,7 +144,8 @@ export const CONTEXT_RULES: RuleConfig[] = [
     id: "pii-address-it",
     description: "Italian street address with civic number, postal code and town",
     regex:
-      `${EURO_START}(?:[Vv]ia|[Vv]iale|[Pp]iazza|[Cc]orso|[Vv]icolo|[Ll]ar\\x67o)` +
+      `${EURO_START}(?:[Vv]ia|[Vv]iale|[Pp]iazza|[Cc]orso|[Vv]icolo|[Ll]ar\\x67o|` +
+      `VIA|VIALE|PIAZZA|CORSO|VICOLO|LAR\\x47O)` +
       `[ \\t]+${STREET_NAME},?[ \\t]+\\d{1,4}[A-Za-z]?${POSTAL_CITY}`,
     flags: "gu",
     category: "pii",
@@ -145,7 +155,8 @@ export const CONTEXT_RULES: RuleConfig[] = [
     description: "German street address with house number, postal code and town",
     regex:
       `${EURO_START}\\p{Lu}[\\p{L}'’-]{1,40}` +
-      `(?:straße|strasse|Straße|Strasse|weg|Weg|platz|Platz|allee|Allee|gasse|Gasse)` +
+      `(?:straße|strasse|Straße|Strasse|weg|Weg|platz|Platz|allee|Allee|gasse|Gasse|` +
+      `STRA(?:SS|ẞ|ß)E|WEG|PLATZ|ALLEE|GASSE)` +
       `[ \\t]+\\d{1,4}[a-z]?${POSTAL_CITY}`,
     flags: "gu",
     category: "pii",
@@ -154,7 +165,8 @@ export const CONTEXT_RULES: RuleConfig[] = [
     id: "pii-address-es",
     description: "Spanish street address with number, postal code and town",
     regex:
-      `${EURO_START}(?:[Cc]alle|[Aa]venida|[Pp]laza|[Pp]aseo|[Cc]amino|[Cc]arretera)` +
+      `${EURO_START}(?:[Cc]alle|[Aa]venida|[Pp]laza|[Pp]aseo|[Cc]amino|[Cc]arretera|` +
+      `CALLE|AVENIDA|PLAZA|PASEO|CAMINO|CARRETERA)` +
       `[ \\t]+${STREET_NAME},?[ \\t]+\\d{1,4}[A-Za-z]?${POSTAL_CITY}`,
     flags: "gu",
     category: "pii",
@@ -210,8 +222,9 @@ export const CONTEXT_RULES: RuleConfig[] = [
     id: "password-assignment",
     description: "Literal password assigned to an explicitly named password field",
     regex:
-      String.raw`(?<![\w.-])(?:[a-z0-9]+[_-]){0,3}(?:password|passwd|pwd)` +
-      String.raw`[ \t]*[:=][ \t]*` +
+      String.raw`(?<![\w.-])(?:[a-z0-9]+[_-]){0,3}(?:password|passwd|pwd)[ \t]*(?:` +
+      ASSIGNS +
+      String.raw`[ \t]*(?=["'])|[:=][ \t]*)` +
       PASSWORD_VALUE,
     flags: "gim",
     secretGroup: 2,
@@ -229,13 +242,32 @@ export const CONTEXT_RULES: RuleConfig[] = [
   },
   {
     id: "mysql-password",
-    description: "Quoted password on the mysql or mariadb short password flag",
+    description: "Password attached to the mysql or mariadb short password flag",
+    // A port mapping (`-p3306:3306`) belongs to a container named after the server.
     regex:
-      String.raw`\b(?:mysql|mariadb)(?:[ \t]+[^\s;|&]{1,128}){0,16}?[ \t]+-p` +
-      String.raw`(?=["'])` +
+      String.raw`\b(?:mysql(?:dump|admin|import|check|show|pump|slap|sh)?|` +
+      String.raw`mariadb(?:-[a-z]{2,12})?)` +
+      String.raw`(?:[ \t]+[^\s;|&]{1,128}){0,16}?[ \t]+-p` +
+      String.raw`(?=\S)(?!(?:[\d.]{1,15}:)?\d{1,5}(?:-\d{1,5})?:\d)` +
       PASSWORD_VALUE,
     secretGroup: 2,
-    validate: "literal-password",
+    validate: "command-password",
+    category: "secret",
+  },
+  {
+    id: "command-password",
+    description: "Password given to sshpass or nmcli as a plain argument",
+    // Only sshpass's own flags may stand before its `-p`: later in the line that
+    // is ssh's port. A property name before a verb is a field to print
+    // (`nmcli -g wifi-sec.psk connection show`), not one being set.
+    regex:
+      String.raw`(?:\bsshpass(?:[ \t]+-(?:v|P[ \t]{0,4}\S{1,64})){0,3}[ \t]+-p[ \t]{0,8}(?=\S)|` +
+      String.raw`\bnmcli\b[^\r\n;|&]{0,200}?[ \t]` +
+      String.raw`(?:password|[\w-]{1,40}\.(?:psk|password|wep-key\d))` +
+      String.raw`[ \t]+(?!(?:c|con|connection|d|dev|device)\b)(?=\S))` +
+      PASSWORD_VALUE,
+    secretGroup: 2,
+    validate: "command-password",
     category: "secret",
   },
   {
@@ -286,7 +318,9 @@ export const CONTEXT_RULES: RuleConfig[] = [
     regex:
       String.raw`(?<![\w.$-])` +
       CREDENTIAL_KEY +
-      String.raw`["']?\]?[ \t]*(?::|=>|=)[ \t]*(["'])([^"'\r\n]{1,256})\1`,
+      String.raw`["']?\]?[ \t]*` +
+      ASSIGNS +
+      String.raw`[ \t]*(["'])([^"'\r\n]{1,256})\1`,
     flags: "gi",
     secretGroup: 2,
     validate: "literal-credential",

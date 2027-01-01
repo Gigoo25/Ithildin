@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import {
   isAwsSecret,
+  isCommandPassword,
   isCustomerNumber,
   isInternationalPhone,
   isLiteralCredential,
-  isRandomCredential,
   isLiteralPassword,
   isNationalInsurance,
   isProsePassword,
+  isRandomCredential,
 } from "./context-validators.ts";
 
 // The checksum algorithms and range checks a rule may name in its `validate`
@@ -625,6 +626,7 @@ const VALIDATORS: Readonly<Record<string, (str: string) => boolean>> = {
   "phone-intl": isInternationalPhone,
   "aws-secret-shape": isAwsSecret,
   "literal-password": isLiteralPassword,
+  "command-password": isCommandPassword,
   "literal-credential": isLiteralCredential,
   "random-credential": isRandomCredential,
   "prose-password": isProsePassword,

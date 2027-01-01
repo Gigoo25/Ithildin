@@ -51,9 +51,23 @@ function offsetsValid(input: PlanInput): boolean {
   );
 }
 
+// Index of the first scalar that ends after `at`. A document's scalars stand in
+// order and never overlap, so it is found by halving: reading all of them for
+// every span made a JSON list of a few thousand records take seconds.
+function scalarEndingAfter(scalars: ScalarEnvelope[], at: number): number {
+  let low = 0;
+  let high = scalars.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (scalars[mid]!.end > at) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
+
 // Each finding's own span, then every other occurrence of its value.
 function collectRanges(input: PlanInput, check: () => void): PlanRange[] {
-  const { text, findings } = input;
+  const { text, findings, scalars = [] } = input;
   const ranges: PlanRange[] = [];
   const add = (f: LocatedFinding, start: number, end: number) => {
     check();
@@ -65,22 +79,25 @@ function collectRanges(input: PlanInput, check: () => void): PlanRange[] {
     // not read, and its quoting back was learned as a value of its own. Final
     // JSON validation is still necessary for unions crossing property or
     // container boundaries.
-    for (const scalar of input.scalars ?? []) {
-      if (scalar.start < end && start < scalar.end && !inPlainString(text, scalar, start, end)) {
-        start = Math.min(start, scalar.start);
-        end = Math.max(end, scalar.end);
-      }
+    for (let i = scalarEndingAfter(scalars, start); i < scalars.length; i++) {
+      const scalar = scalars[i]!;
+      if (scalar.start >= end) break;
+      if (inPlainString(text, scalar, start, end)) continue;
+      start = Math.min(start, scalar.start);
+      end = Math.max(end, scalar.end);
     }
     ranges.push({ start, end, members: [f], omission: false });
   };
   for (const f of findings) add(f, f.start, f.end);
-  for (const [value, f] of propagatedValues(findings)) {
+  const values = propagatedValues(findings);
+  const startsOf = finder(text, [...values.keys()], check);
+  for (const [value, f] of values) {
     // A captured fragment can be much shorter than the full sensitive value (for
     // example, a one-character local part of user@host). Propagating such a
     // fragment replaces unrelated text. The exact finding is already covered by
     // the direct range above, so only propagate specific values.
     if (value.length < 2) continue;
-    for (const idx of occurrences(text, value, check)) {
+    for (const idx of startsOf(value)) {
       const end = idx + value.length;
       if (
         f.category === "pii" &&
@@ -141,6 +158,68 @@ export function occurrences(text: string, value: string, check: () => void): num
     }
   }
   return found;
+}
+
+// Below this many values, one native search each is faster than the tree.
+const TREE_VALUES_MIN = 128;
+const TREE_VALUE_CHARS_MAX = 64;
+
+// The same answer as `occurrences` for each of `values`. A log can hold
+// thousands of different addresses, and a search per value read the whole text
+// once for each of them: twelve seconds for half a megabyte. Those are looked
+// for together, in one pass over the text.
+export function finder(
+  text: string,
+  values: string[],
+  check: () => void,
+): (value: string) => number[] {
+  const short = values.filter((v) => v.length >= 2 && v.length <= TREE_VALUE_CHARS_MAX);
+  const found =
+    short.length < TREE_VALUES_MIN ? new Map<string, number[]>() : treeSearch(text, short, check);
+  return (value) => found.get(value) ?? occurrences(text, value, check);
+}
+
+// The values as a tree of characters, walked from every position of the text.
+// Each node is an index into flat arrays: its character, its first child, its
+// next sibling, and which value ends there (-1 for none).
+function treeSearch(text: string, values: string[], check: () => void): Map<string, number[]> {
+  const size = values.reduce((sum, v) => sum + v.length, 1);
+  const chars = new Uint16Array(size);
+  const child = new Int32Array(size);
+  const sibling = new Int32Array(size);
+  const ends = new Int32Array(size).fill(-1);
+  const step = (node: number, ch: number) => {
+    let next = child[node]!;
+    while (next !== 0 && chars[next] !== ch) next = sibling[next]!;
+    return next;
+  };
+  let nodes = 1;
+  values.forEach((value, which) => {
+    let node = 0;
+    for (let i = 0; i < value.length; i++) {
+      const ch = value.charCodeAt(i);
+      let next = step(node, ch);
+      if (next === 0) {
+        next = nodes++;
+        chars[next] = ch;
+        sibling[next] = child[node]!;
+        child[node] = next;
+      }
+      node = next;
+    }
+    ends[node] = which;
+  });
+  const starts: number[][] = values.map(() => []);
+  for (let at = 0; at < text.length; at++) {
+    if ((at & 0xfff) === 0) check();
+    let node = step(0, text.charCodeAt(at));
+    for (let i = at + 1; node !== 0; i++) {
+      if (ends[node]! >= 0) starts[ends[node]!]!.push(at);
+      if (i >= text.length) break;
+      node = step(node, text.charCodeAt(i));
+    }
+  }
+  return new Map(values.map((value, which) => [value, starts[which]!]));
 }
 
 // Values to find again elsewhere in the text, each with the finding that
@@ -210,7 +289,9 @@ function editFor(input: PlanInput, r: PlanRange): SpanEdit {
         : 1
       : whole(a) - whole(b) || a.ruleId.localeCompare(b.ruleId),
   )[0]!;
-  const scalar = input.scalars?.find((s) => s.start === r.start && s.end === r.end);
+  const scalars = input.scalars ?? [];
+  const nearest = scalars[scalarEndingAfter(scalars, r.start)];
+  const scalar = nearest?.start === r.start && nearest.end === r.end ? nearest : undefined;
   const finding = {
     ...rep,
     start: r.start,
@@ -224,7 +305,9 @@ function editFor(input: PlanInput, r: PlanRange): SpanEdit {
   if (
     !scalar &&
     /["\\\u0000-\u001f]/.test(replacement) &&
-    input.scalars?.some((s) => s.jsonKind === "json-string" && s.start < r.start && r.end < s.end)
+    nearest?.jsonKind === "json-string" &&
+    nearest.start < r.start &&
+    r.end < nearest.end
   )
     replacement = JSON.stringify(replacement).slice(1, -1);
   return { start: r.start, end: r.end, secret, replacement };

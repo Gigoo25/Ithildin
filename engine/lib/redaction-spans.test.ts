@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { occurrences, planRedaction } from "./redaction-spans.ts";
+import { finder, occurrences, planRedaction } from "./redaction-spans.ts";
 import type { LocatedFinding } from "./rules.ts";
 
 function loc(
@@ -16,6 +16,53 @@ function loc(
 }
 
 describe("redaction spans", () => {
+  it("finds many values in one pass where a search for each would", () => {
+    let seed = 5;
+    const rand = (n: number) => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) % n;
+    const word = (max: number) =>
+      Array.from({ length: 1 + rand(max) }, () => "abé\u{1f600}"[rand(5)]).join("");
+    for (let round = 0; round < 20; round++) {
+      const text = word(3_000);
+      const list = [...new Set(Array.from({ length: 400 }, () => word(9)))];
+      list.push(text.slice(0, 80), text.slice(-3), "absent value");
+      expect(list.length).toBeGreaterThan(128);
+      const startsOf = finder(text, list, () => {});
+      for (const value of list) expect(startsOf(value)).toEqual(occurrences(text, value, () => {}));
+    }
+  });
+
+  it("checks the time while it looks for many values", () => {
+    const list = Array.from({ length: 200 }, (_, n) => `value${n}`);
+    const stop = () => {
+      throw new Error("out of time");
+    };
+    expect(() => finder("x".repeat(10), list, stop)).toThrow("out of time");
+  });
+
+  it("widens to the scalar around a finding, wherever that one stands in a long list", () => {
+    const numbers = Array.from({ length: 300 }, (_, n) => String(100_000 + n));
+    const text = `[${numbers.join(",")}]`;
+    const scalars = numbers.map((n) => ({
+      start: text.indexOf(n),
+      end: text.indexOf(n) + n.length,
+      jsonKind: "json-number" as const,
+    }));
+    for (const at of [0, 1, 150, 299]) {
+      const start = scalars[at]!.start + 1;
+      const out = planRedaction({
+        text,
+        findings: [loc({ secretValue: text.slice(start, start + 5), start, end: start + 5 })],
+        trips: [],
+        scalars,
+        replacementFor: () => "0",
+      });
+      const parsed = JSON.parse(out.text) as unknown[];
+      expect(parsed).toHaveLength(300);
+      expect(parsed.filter((n, i) => String(n) !== numbers[i])).toHaveLength(1);
+      expect(String(parsed[at])).not.toBe(numbers[at]!);
+    }
+  });
+
   it("mints the stand-in for the rule that found the whole span", () => {
     const text = "cd /home/qorvalt/x";
     const start = text.indexOf("/home/");

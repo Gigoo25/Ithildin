@@ -1170,6 +1170,11 @@ export class AliasBook {
   }
 
   private dnsLabel(label: string, force = false): string {
+    // A cloud machine's name is its address, whose digits each look like a
+    // number that says nothing.
+    const cloud = /^(ec2|ip)-(\d{1,3}(?:-\d{1,3}){3})$/.exec(label);
+    const address = cloud && this.ipv4(cloud[2]!);
+    if (address) return `${cloud[1]}-${address}`;
     return label
       .split(/([-_])/)
       .map((piece, index) => (index % 2 === 1 ? piece : this.part(piece, force)))
@@ -1532,9 +1537,10 @@ export class AliasBook {
         exact.fill(1, span.start, span.end);
     for (const match of text.matchAll(COMPOSITE)) {
       // An exact stand-in inside keeps its case; the parts map is lowercase.
+      if (!/[-_.@]/.test(match[0])) continue;
       const end = match.index + match[0].length;
       if (exact.subarray(match.index, end).includes(1)) continue;
-      if (!/[-_.@]/.test(match[0]) || this.resolve(match[0]) === undefined) continue;
+      if (this.resolve(match[0]) === undefined) continue;
       found.push({ text: match[0], start: match.index, end: match.index + match[0].length });
     }
     const addresses = this.addressMatches(text);
@@ -1706,10 +1712,19 @@ function recase(value: string, standIn: string, written: string): string {
 // so each position costs one lookup and a few slices.
 const HEAD = 2;
 
-class WordIndex {
+// The two characters at `at` as one of 65536 numbers, its own for each ASCII
+// pair. Others share one, so a number only rules a position out.
+function headNumber(text: string, at: number): number {
+  return ((text.charCodeAt(at) << 8) ^ text.charCodeAt(at + 1)) & 0xffff;
+}
+
+export class WordIndex {
   private readonly known = new Set<string>();
   // First HEAD characters (the whole word if shorter) -> lengths, longest first.
   private readonly heads = new Map<string, number[]>();
+  // A bit per head number in use. Slicing the head out at every position of a
+  // two-megabyte log took most of the time the log spent in the proxy.
+  private readonly headBits = new Uint32Array(2048);
   private short = false;
 
   add(word: string): void {
@@ -1717,6 +1732,8 @@ class WordIndex {
     this.known.add(word);
     if (word.length < HEAD) this.short = true;
     const head = word.slice(0, HEAD);
+    const bit = headNumber(word, 0);
+    this.headBits[bit >> 5]! |= 1 << (bit & 31);
     const lengths = this.heads.get(head) ?? [];
     if (!lengths.includes(word.length)) {
       lengths.push(word.length);
@@ -1728,6 +1745,7 @@ class WordIndex {
   clear(): void {
     this.known.clear();
     this.heads.clear();
+    this.headBits.fill(0);
     this.short = false;
   }
 
@@ -1738,7 +1756,10 @@ class WordIndex {
     if (this.known.size === 0) return;
     let at = 0;
     while (at < text.length) {
-      const end = whole && insideWord(text, at) ? undefined : this.longestAt(text, at, whole);
+      const end =
+        this.mayStart(text, at) && !(whole && insideWord(text, at))
+          ? this.longestAt(text, at, whole)
+          : undefined;
       if (end === undefined) {
         at++;
         continue;
@@ -1746,6 +1767,12 @@ class WordIndex {
       yield { start: at, end };
       at = end;
     }
+  }
+
+  private mayStart(text: string, at: number): boolean {
+    if (this.short) return true;
+    const bit = headNumber(text, at);
+    return (this.headBits[bit >> 5]! & (1 << (bit & 31))) !== 0;
   }
 
   private longestAt(text: string, at: number, whole: boolean): number | undefined {
